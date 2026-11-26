@@ -1,0 +1,49 @@
+heldout_capture,feature,heldout_rows,other_capture_rows,heldout_median,other_median,median_difference,heldout_p25,heldout_p75,other_p25,other_p75,heldout_missing_pct,other_missing_pct
+Friday-WorkingHours-Afternoon-DDos.pcap_ISCX,Destination Port,225745,2604998,80.0,80.0,0.0,80.0,80.0,53.0,443.0,0.0,0.0
+Friday-WorkingHours-Afternoon-DDos.pcap_ISCX,Flow Duration,225745,2604998,1452333.0,30620.0,1421713.0,71180.0,8805237.0,133.0,1234005.0,0.0,0.0
+Friday-WorkingHours-Afternoon-DDos.pcap_ISCX,Total Length of Fwd Packets,225745,2604998,30.0,64.0,-34.0,26.0,63.0,6.0,280.0,0.0,0.0
+Friday-WorkingHours-Afternoon-DDos.pcap_ISCX,Total Length of Bwd Packets,225745,2604998,164.0,122.0,42.0,0.0,11601.0,4.0,412.0,0.0,0.0
+Friday-WorkingHours-Afternoon-DDos.pcap_ISCX,Init_Win_bytes_forward,225745,2604998,256.0,251.0,5.0,229.0,8192.0,-1.0,8192.0,0.0,0.0
+Friday-WorkingHours-Afternoon-DDos.pcap_ISCX,Init_Win_bytes_backward,225745,2604998,126.0,-1.0,127.0,-1.0,229.0,-1.0,235.0,0.0,0.0
+Friday-WorkingHours-Afternoon-PortScan.pcap_ISCX,Destination Port,286467,2544276,1110.0,80.0,1030.0,80.0,6881.0,53.0,443.0,0.0,0.0
+Friday-WorkingHours-Afternoon-PortScan.pcap_ISCX,Flow Duration,286467,2544276,65.0,47221.0,-47156.0,44.0,23806.0,186.0,5079676.0,0.0,0.0
+Friday-WorkingHours-Afternoon-PortScan.pcap_ISCX,Total Length of Fwd Packets,286467,2544276,2.0,65.0,-63.0,0.0,62.0,12.0,312.0,0.0,0.0
+Friday-WorkingHours-Afternoon-PortScan.pcap_ISCX,Total Length of Bwd Packets,286467,2544276,6.0,143.0,-137.0,6.0,115.0,0.0,746.0,0.0,0.0
+Friday-WorkingHours-Afternoon-PortScan.pcap_ISCX,Init_Win_bytes_forward,286467,2544276,1024.0,251.0,773.0,237.0,29200.0,-1.0,8192.0,0.0,0.0
+Friday-WorkingHours-Afternoon-PortScan.pcap_ISCX,Init_Win_bytes_backward,286467,2544276,0.0,-1.0,1.0,-1.0,0.0,-1.0,235.0,0.0,0.0
+Friday-WorkingHours-Morning.pcap_ISCX,Destination Port,191033,2639710,80.0,80.0,0.0,53.0,443.0,53.0,443.0,0.0,0.0
+Friday-WorkingHours-Morning.pcap_ISCX,Flow Duration,191033,2639710,31121.0,31334.0,-213.0,194.0,410284.0,150.0,3618709.25,0.0,0.0
+Friday-WorkingHours-Morning.pcap_ISCX,Total Length of Fwd Packets,191033,2639710,70.0,60.0,10.0,40.0,152.0,6.0,193.0,0.0,0.0
+Friday-WorkingHours-Morning.pcap_ISCX,Total Length of Bwd Packets,191033,2639710,152.0,122.0,30.0,6.0,344.0,0.0,510.0,0.0,0.0
+Friday-WorkingHours-Morning.pcap_ISCX,Init_Win_bytes_forward,191033,2639710,-1.0,252.0,-253.0,-1.0,8192.0,-1.0,8192.0,0.0,0.0
+Friday-WorkingHours-Morning.pcap_ISCX,Init_Win_bytes_backward,191033,2639710,-1.0,-1.0,0.0,-1.0,143.0,-1.0,235.0,0.0,0.0
+Monday-WorkingHours.pcap_ISCX,Destination Port,529918,2300825,80.0,80.0,0.0,53.0,443.0,53.0,443.0,0.0,0.0
+Monday-WorkingHours.pcap_ISCX,Flow Duration,529918,2300825,31303.0,31322.0,-19.0,176.0,355744.75,147.0,4582168.0,0.0,0.0
+Monday-WorkingHours.pcap_ISCX,Total Length of Fwd Packets,529918,2300825,68.0,60.0,8.0,18.0,187.0,6.0,187.0,0.0,0.0
+Monday-WorkingHours.pcap_ISCX,Total Length of Bwd Packets,529918,2300825,144.0,120.0,24.0,0.0,392.0,2.0,568.0,0.0,0.0
+Monday-WorkingHours.pcap_ISCX,Init_Win_bytes_forward,529918,2300825,115.0,253.0,-138.0,-1.0,8192.0,-1.0,8192.0,0.0,0.0
+Monday-WorkingHours.pcap_ISCX,Init_Win_bytes_backward,529918,2300825,-1.0,0.0,-1.0,-1.0,252.0,-1.0,235.0,0.0,0.0
+Thursday-WorkingHours-Afternoon-Infilteration.pcap_ISCX,Destination Port,288602,2542141,443.0,80.0,363.0,53.0,3211.0,53.0,443.0,0.0,0.0
+Thursday-WorkingHours-Afternoon-Infilteration.pcap_ISCX,Flow Duration,288602,2542141,307.0,34234.0,-33927.0,59.0,100550.75,166.0,4291053.0,0.0,0.0
+Thursday-WorkingHours-Afternoon-Infilteration.pcap_ISCX,Total Length of Fwd Packets,288602,2542141,49.0,62.0,-13.0,4.0,95.0,12.0,280.0,0.0,0.0
+Thursday-WorkingHours-Afternoon-Infilteration.pcap_ISCX,Total Length of Bwd Packets,288602,2542141,72.0,130.0,-58.0,0.0,246.0,6.0,603.0,0.0,0.0
+Thursday-WorkingHours-Afternoon-Infilteration.pcap_ISCX,Init_Win_bytes_forward,288602,2542141,351.0,251.0,100.0,-1.0,1024.0,-1.0,8192.0,0.0,0.0
+Thursday-WorkingHours-Afternoon-Infilteration.pcap_ISCX,Init_Win_bytes_backward,288602,2542141,-1.0,-1.0,0.0,-1.0,114.0,-1.0,235.0,0.0,0.0
+Thursday-WorkingHours-Morning-WebAttacks.pcap_ISCX,Destination Port,170366,2660377,80.0,80.0,0.0,53.0,443.0,53.0,443.0,0.0,0.0
+Thursday-WorkingHours-Morning-WebAttacks.pcap_ISCX,Flow Duration,170366,2660377,31412.0,31310.0,102.0,192.0,816981.75,151.0,3392684.0,0.0,0.0
+Thursday-WorkingHours-Morning-WebAttacks.pcap_ISCX,Total Length of Fwd Packets,170366,2660377,68.0,62.0,6.0,31.0,148.0,6.0,196.0,0.0,0.0
+Thursday-WorkingHours-Morning-WebAttacks.pcap_ISCX,Total Length of Bwd Packets,170366,2660377,134.0,122.0,12.0,6.0,328.0,0.0,508.0,0.0,0.0
+Thursday-WorkingHours-Morning-WebAttacks.pcap_ISCX,Init_Win_bytes_forward,170366,2660377,58.0,251.0,-193.0,-1.0,8192.0,-1.0,8192.0,0.0,0.0
+Thursday-WorkingHours-Morning-WebAttacks.pcap_ISCX,Init_Win_bytes_backward,170366,2660377,-1.0,-1.0,0.0,-1.0,243.0,-1.0,235.0,0.0,0.0
+Tuesday-WorkingHours.pcap_ISCX,Destination Port,445909,2384834,80.0,80.0,0.0,53.0,443.0,53.0,443.0,0.0,0.0
+Tuesday-WorkingHours.pcap_ISCX,Flow Duration,445909,2384834,31288.0,31322.0,-34.0,186.0,466820.0,145.0,4104246.0,0.0,0.0
+Tuesday-WorkingHours.pcap_ISCX,Total Length of Fwd Packets,445909,2384834,68.0,60.0,8.0,4.0,150.0,12.0,216.0,0.0,0.0
+Tuesday-WorkingHours.pcap_ISCX,Total Length of Bwd Packets,445909,2384834,136.0,121.0,15.0,0.0,336.0,6.0,570.0,0.0,0.0
+Tuesday-WorkingHours.pcap_ISCX,Init_Win_bytes_forward,445909,2384834,114.0,254.0,-140.0,-1.0,8192.0,-1.0,8192.0,0.0,0.0
+Tuesday-WorkingHours.pcap_ISCX,Init_Win_bytes_backward,445909,2384834,-1.0,0.0,-1.0,-1.0,247.0,-1.0,235.0,0.0,0.0
+Wednesday-workingHours.pcap_ISCX,Destination Port,692703,2138040,80.0,80.0,0.0,53.0,443.0,53.0,1074.0,0.0,0.0
+Wednesday-workingHours.pcap_ISCX,Flow Duration,692703,2138040,61437.0,30794.0,30643.0,201.0,83024373.0,130.0,751730.0,0.0,0.0
+Wednesday-workingHours.pcap_ISCX,Total Length of Fwd Packets,692703,2138040,82.0,56.0,26.0,12.0,365.0,6.0,112.0,0.0,0.0
+Wednesday-workingHours.pcap_ISCX,Total Length of Bwd Packets,692703,2138040,188.0,112.0,76.0,0.0,11595.0,6.0,332.0,0.0,0.0
+Wednesday-workingHours.pcap_ISCX,Init_Win_bytes_forward,692703,2138040,251.0,256.0,-5.0,-1.0,485.5,-1.0,8192.0,0.0,0.0
+Wednesday-workingHours.pcap_ISCX,Init_Win_bytes_backward,692703,2138040,0.0,-1.0,1.0,-1.0,235.0,-1.0,229.0,0.0,0.0

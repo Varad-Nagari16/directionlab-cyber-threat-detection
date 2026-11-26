@@ -1,0 +1,173 @@
+{
+  "dataset": "NetFlow v3 NF-UNSW-NB15 direction-masked experiment (timestamp-free, host-isolated)",
+  "task": "binary benign-vs-attack classification",
+  "feature_contract_version": "2.0.0-nfv3-27f",
+  "feature_columns": [
+    "PROTOCOL",
+    "L7_PROTO",
+    "FLOW_DURATION_MILLISECONDS",
+    "MIN_TTL",
+    "MAX_TTL",
+    "LONGEST_FLOW_PKT",
+    "SHORTEST_FLOW_PKT",
+    "MIN_IP_PKT_LEN",
+    "MAX_IP_PKT_LEN",
+    "SRC_TO_DST_SECOND_BYTES",
+    "SRC_TO_DST_AVG_THROUGHPUT",
+    "NUM_PKTS_UP_TO_128_BYTES",
+    "NUM_PKTS_128_TO_256_BYTES",
+    "NUM_PKTS_256_TO_512_BYTES",
+    "NUM_PKTS_512_TO_1024_BYTES",
+    "NUM_PKTS_1024_TO_1514_BYTES",
+    "TCP_WIN_MAX_IN",
+    "ICMP_TYPE",
+    "ICMP_IPV4_TYPE",
+    "DNS_QUERY_ID",
+    "DNS_QUERY_TYPE",
+    "DNS_TTL_ANSWER",
+    "FTP_COMMAND_RET_CODE",
+    "SRC_TO_DST_IAT_MIN",
+    "SRC_TO_DST_IAT_MAX",
+    "SRC_TO_DST_IAT_AVG",
+    "SRC_TO_DST_IAT_STDDEV"
+  ],
+  "feature_count": 27,
+  "excluded_timestamp_features": [
+    "FLOW_START_MILLISECONDS",
+    "FLOW_END_MILLISECONDS"
+  ],
+  "stream_identifier": "source_host_id",
+  "sequence_isolation": "per_source_host_id_within_split_left_zero_padded",
+  "history_length": 32,
+  "train_rows_used": 300000,
+  "validation_rows_evaluated": 100000,
+  "calibration_rows_evaluated": 100000,
+  "test_rows_evaluated": 100000,
+  "validation_source": "reused_calibration_csv_not_independent",
+  "validation_independent_of_calibration": false,
+  "validation_calibration_note": "validation.csv is absent; calibration.csv is reused for validation reporting only. Validation and calibration metrics are NOT independent.",
+  "test_used_for_selection_or_tuning": false,
+  "ordering_reports": {
+    "train": {
+      "input_rows": 1177793,
+      "output_rows": 1177793,
+      "dropped_invalid_timestamps": 0,
+      "invalid_timestamp_rows": 0,
+      "missing_host_rows": 0,
+      "stream_count": 30,
+      "stream_column": "source_host_id",
+      "used_single_record_fallback": false,
+      "host_isolated_temporal": true,
+      "inference_mode": "host_isolated_temporal"
+    },
+    "validation": {
+      "input_rows": 699781,
+      "output_rows": 699781,
+      "dropped_invalid_timestamps": 0,
+      "invalid_timestamp_rows": 0,
+      "missing_host_rows": 0,
+      "stream_count": 4,
+      "stream_column": "source_host_id",
+      "used_single_record_fallback": false,
+      "host_isolated_temporal": true,
+      "inference_mode": "host_isolated_temporal"
+    },
+    "calibration": {
+      "input_rows": 699781,
+      "output_rows": 699781,
+      "dropped_invalid_timestamps": 0,
+      "invalid_timestamp_rows": 0,
+      "missing_host_rows": 0,
+      "stream_count": 4,
+      "stream_column": "source_host_id",
+      "used_single_record_fallback": false,
+      "host_isolated_temporal": true,
+      "inference_mode": "host_isolated_temporal"
+    },
+    "test": {
+      "input_rows": 487850,
+      "output_rows": 487850,
+      "dropped_invalid_timestamps": 0,
+      "invalid_timestamp_rows": 0,
+      "missing_host_rows": 0,
+      "stream_count": 6,
+      "stream_column": "source_host_id",
+      "used_single_record_fallback": false,
+      "host_isolated_temporal": true,
+      "inference_mode": "host_isolated_temporal"
+    }
+  },
+  "device": "cuda",
+  "epochs": [
+    {
+      "epoch": 1,
+      "train_loss": 0.4249840106810332,
+      "validation": {
+        "rows": 100000,
+        "positive_rate": 0.050269998610019684,
+        "precision": 0.050900143779996354,
+        "recall": 1.0,
+        "f1": 0.09686961045968262,
+        "mcc": 0.02575845133474999,
+        "average_precision": 0.41392863691563775,
+        "auroc": 0.9185296977738091,
+        "threshold": 0.5
+      }
+    },
+    {
+      "epoch": 2,
+      "train_loss": 0.9534049473532854,
+      "validation": {
+        "rows": 100000,
+        "positive_rate": 0.050269998610019684,
+        "precision": 0.5646411322026283,
+        "recall": 1.0,
+        "f1": 0.7217516152189519,
+        "mcc": 0.7359328941470669,
+        "average_precision": 0.9899595878274942,
+        "auroc": 0.9998715369925444,
+        "threshold": 0.5
+      }
+    },
+    {
+      "epoch": 3,
+      "train_loss": 0.022419739271626958,
+      "validation": {
+        "rows": 100000,
+        "positive_rate": 0.050269998610019684,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "mcc": 1.0,
+        "average_precision": 1.0,
+        "auroc": 1.0,
+        "threshold": 0.5
+      }
+    }
+  ],
+  "test_metrics": {
+    "rows": 100000,
+    "positive_rate": 0.06932000070810318,
+    "precision": 0.879583809161274,
+    "recall": 1.0,
+    "f1": 0.9359346519948694,
+    "mcc": 0.9330674301011503,
+    "average_precision": 0.9999883636636844,
+    "auroc": 0.9999991350813462,
+    "threshold": 0.000553470104932785
+  },
+  "calibrated_threshold": 0.000553470104932785,
+  "target_fpr": 0.01,
+  "threshold_calibration_metrics": {
+    "rows": 100000,
+    "positive_rate": 0.050269998610019684,
+    "precision": 0.8410573866488205,
+    "recall": 1.0,
+    "f1": 0.9136677571792076,
+    "mcc": 0.9124935187326781,
+    "average_precision": 1.0,
+    "auroc": 1.0,
+    "threshold": 0.000553470104932785
+  },
+  "directionality_caveat": "The source NetFlow v3 archive contains both-direction fields. This experiment excludes reverse-direction fields and absolute timestamps before modeling, and isolates temporal windows per source_host_id within each split, but cannot prove physical one-way collection."
+}

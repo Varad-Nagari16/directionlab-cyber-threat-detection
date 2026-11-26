@@ -242,9 +242,17 @@
     <section class="panel">
       <h2>Analyze network traffic</h2>
       <p class="hint">
-        Select a CSV containing the model's expected 29 input features.
+        Select a CSV containing the model's expected 27 canonical directional
+        NFv3 input features (contract <code>2.0.0-nfv3-27f</code>). Optional
+        metadata columns such as <code>FLOW_START_MILLISECONDS</code>,
+        <code>FLOW_END_MILLISECONDS</code>, <code>source_host_id</code>, and
+        ground-truth labels (<code>label_binary</code> or <code>Label</code>)
+        are preserved for ordering and evaluation, never passed as model inputs.
         The API currently accepts files up to 100 MB.
       </p>
+      <div id="model-health" class="status" role="status">
+        Checking model checkpoint status…
+      </div>
 
       <form id="upload-form">
         <div class="upload-area">
@@ -261,6 +269,7 @@
     <section id="results" class="panel hidden" aria-live="polite">
       <h2>Analysis results</h2>
       <p id="result-file" class="hint"></p>
+      <div id="temporal-warning" class="status hidden"></div>
 
       <div class="metrics">
         <div class="metric">
@@ -285,11 +294,50 @@
         <div id="bar-fill" class="bar-fill"></div>
       </div>
 
+      <div id="eval-section" class="hidden" style="margin-top: 22px;">
+        <h3 style="margin: 0 0 8px; font-size: 16px;">Ground-truth evaluation</h3>
+        <p id="eval-meta" class="hint"></p>
+        <div class="metrics">
+          <div class="metric">
+            <div class="metric-label">Precision</div>
+            <div id="eval-precision" class="metric-value">—</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">Recall</div>
+            <div id="eval-recall" class="metric-value">—</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">F1 Score</div>
+            <div id="eval-f1" class="metric-value">—</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">AUROC</div>
+            <div id="eval-auroc" class="metric-value">—</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">Avg Precision</div>
+            <div id="eval-ap" class="metric-value">—</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">MCC</div>
+            <div id="eval-mcc" class="metric-value">—</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">Benign FPR</div>
+            <div id="eval-fpr" class="metric-value">—</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">Confusion (TP/FP/TN/FN)</div>
+            <div id="eval-cm" class="metric-value" style="font-size: 16px;">—</div>
+          </div>
+        </div>
+      </div>
+
       <a id="download" class="download" href="#" download>
         Download predictions CSV
       </a>
 
-      <p class="result-note">
+      <p id="result-note" class="result-note">
         These are model predictions, not confirmed incidents.
         Detection accuracy cannot be determined without ground-truth labels.
       </p>
@@ -305,12 +353,46 @@
     const fileInput = document.getElementById("csv-file");
     const button = document.getElementById("analyze-btn");
     const statusBox = document.getElementById("status");
+    const healthBox = document.getElementById("model-health");
     const results = document.getElementById("results");
+    const temporalWarning = document.getElementById("temporal-warning");
+    const evalSection = document.getElementById("eval-section");
+    const resultNote = document.getElementById("result-note");
 
     function setStatus(message, type = "") {
       statusBox.textContent = message;
       statusBox.className = `status ${type}`;
     }
+
+    function fmtMetric(val, pct = false) {
+      if (val === null || val === undefined || Number.isNaN(Number(val))) {
+        return "N/A";
+      }
+      const num = Number(val);
+      return pct ? `${(num * 100).toFixed(2)}%` : num.toFixed(4);
+    }
+
+    async function checkHealth() {
+      try {
+        const res = await fetch("/health");
+        const data = await res.json();
+        if (res.ok && data.checkpoint_compatible) {
+          const contract = data.feature_contract_version || "2.0.0-nfv3-27f";
+          const feats = data.feature_count || 27;
+          healthBox.textContent = `Model ready · Contract: ${contract} (${feats} features)`;
+          healthBox.className = "status success";
+        } else {
+          healthBox.textContent =
+            `NFv3 checkpoint degraded: ${data.checkpoint_error || "unavailable or incompatible"}`;
+          healthBox.className = "status error";
+        }
+      } catch (_err) {
+        healthBox.textContent = "Unable to query /health endpoint.";
+        healthBox.className = "status error";
+      }
+    }
+
+    checkHealth();
 
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -333,6 +415,8 @@
       button.disabled = true;
       button.textContent = "Analyzing…";
       results.classList.add("hidden");
+      evalSection.classList.add("hidden");
+      temporalWarning.classList.add("hidden");
       setStatus("Uploading file and running the model. Please wait.");
 
       try {
@@ -354,8 +438,12 @@
           } else if (detail && typeof detail === "object") {
             message = [
               detail.message || "Analysis failed.",
+              detail.reason ? `Reason: ${detail.reason}` : null,
               detail.detected_dataset
                 ? `Detected dataset: ${detail.detected_dataset}`
+                : null,
+              Array.isArray(detail.missing_nfv3_features) && detail.missing_nfv3_features.length
+                ? `Missing required features (${detail.missing_nfv3_features.length}): ${detail.missing_nfv3_features.slice(0, 8).join(", ")}${detail.missing_nfv3_features.length > 8 ? "…" : ""}`
                 : null,
               detail.next_step || null,
             ]
@@ -369,10 +457,10 @@
         }
 
         const summary = data.summary;
-        const total = Number(summary.prediction_rows);
-        const attacks = Number(summary.attack_predictions);
-        const benign = Number(summary.benign_predictions);
-        const rate = Number(summary.attack_rate) * 100;
+        const total = Number(summary.prediction_rows ?? summary.rows_scored ?? 0);
+        const attacks = Number(summary.attack_predictions ?? summary.anomalies_flagged ?? 0);
+        const benign = Number(summary.benign_predictions ?? Math.max(0, total - attacks));
+        const rate = Number(summary.attack_rate ?? summary.anomaly_rate ?? 0) * 100;
 
         document.getElementById("total").textContent =
           total.toLocaleString();
@@ -389,8 +477,37 @@
         document.getElementById("bar-fill").style.width =
           `${Math.max(0, Math.min(100, rate))}%`;
 
+        const contractTag = summary.feature_contract_version ? ` · Contract: ${summary.feature_contract_version}` : "";
+        const featureTag = summary.feature_count ? ` (${summary.feature_count}f)` : "";
+        const threshTag = summary.threshold !== undefined ? ` · Threshold: ${summary.threshold}` : "";
         document.getElementById("result-file").textContent =
-          `File: ${file.name} · Threshold: ${summary.threshold}`;
+          `File: ${file.name}${contractTag}${featureTag}${threshTag}`;
+
+        if (summary.calibration_transfer_warning) {
+          temporalWarning.textContent = summary.calibration_transfer_warning;
+          temporalWarning.className = "status";
+          temporalWarning.classList.remove("hidden");
+        }
+
+        if (summary.evaluation) {
+          const ev = summary.evaluation;
+          document.getElementById("eval-meta").textContent =
+            `Evaluated ${Number(ev.rows_evaluated).toLocaleString()} flows against "${ev.ground_truth_column}" (${ev.actual_attack.toLocaleString()} attack / ${ev.actual_benign.toLocaleString()} benign).`;
+          document.getElementById("eval-precision").textContent = fmtMetric(ev.precision);
+          document.getElementById("eval-recall").textContent = fmtMetric(ev.recall);
+          document.getElementById("eval-f1").textContent = fmtMetric(ev.f1);
+          document.getElementById("eval-auroc").textContent = fmtMetric(ev.auroc);
+          document.getElementById("eval-ap").textContent = fmtMetric(ev.average_precision);
+          document.getElementById("eval-mcc").textContent = fmtMetric(ev.mcc);
+          document.getElementById("eval-fpr").textContent = fmtMetric(ev.false_positive_rate, true);
+          document.getElementById("eval-cm").textContent = `${ev.tp} / ${ev.fp} / ${ev.tn} / ${ev.fn}`;
+          evalSection.classList.remove("hidden");
+          resultNote.textContent =
+            "Predictions preserve input CSV row alignment (source_row_index) and original ground-truth labels in the downloaded file.";
+        } else {
+          resultNote.textContent =
+            "These are model predictions, not confirmed incidents. Detection accuracy cannot be determined without ground-truth labels.";
+        }
 
         const download = document.getElementById("download");
         download.href = data.download_url;

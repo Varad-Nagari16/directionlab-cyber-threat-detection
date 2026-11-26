@@ -1,0 +1,8 @@
+[33m8c0941e[m[33m ([m[1;36mHEAD[m[33m -> [m[1;32mmain[m[33m, [m[1;31morigin/main[m[33m, [m[1;31morigin/HEAD[m[33m)[m Co-authored-by: Varad Nagari <varadnagari@gmail.com> Co-authored-by: AryaTambe <AryaTambe@users.noreply.github.com>
+[33m211af7f[m Rename DirectionLab: AI-Based Detection of Cyber Threats in Unidirectional IP Traffic.md to DirectionLab-AI-Based-Detection-of-Cyber-Threats-in-Unidirectional-IP-Traffic.md
+[33m132f4ad[m Rename markdown file for consistency
+[33m7f7dba8[m Rename markdown file for consistency
+[33ma8512b5[m Remove dataset archive from project
+[33m3ec578c[m Add complete NetFlow cross-host experiment artifacts
+[33mc1951f2[m Finalize full host-held-out NetFlow validation
+[33m8ba8fd6[m Initial DirectionLab cyber threat detection research project

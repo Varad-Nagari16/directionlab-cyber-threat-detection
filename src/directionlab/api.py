@@ -1,3 +1,10 @@
+"""FastAPI backend for DirectionLab flow-based threat detection."""
+
+from __future__ import annotations
+
+import csv
+import os
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -5,17 +12,19 @@ from uuid import uuid4
 import joblib
 import numpy as np
 import pandas as pd
-
+import torch
 from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 from directionlab.dataset_support import inspect_csv
-from directionlab.predict_nfv3 import run_prediction
+from directionlab.predict_nfv3 import load_checkpoint, run_prediction
+from directionlab.sequences import check_no_duplicate_normalized_headers
 
 
 app = FastAPI(
     title="DirectionLab Cyber Threat Detection API",
-    version="1.1.0",
+    version="1.2.0",
 )
 
 
@@ -25,34 +34,64 @@ app = FastAPI(
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
-DEFAULT_CHECKPOINT = (
-    PROJECT_ROOT
-    / "reports"
-    / "nfv3_full_cv"
-    / "fold_01"
-    / "model.pt"
+DEFAULT_CHECKPOINT = Path(
+    os.environ.get(
+        "DIRECTIONLAB_NFV3_CHECKPOINT",
+        str(PROJECT_ROOT / "reports" / "nfv3_27f" / "fold_01" / "model.pt"),
+    )
 )
 
-UGR16_MODEL = (
-    PROJECT_ROOT
-    / "reports"
-    / "ugr16_anomaly"
-    / "model.joblib"
+UGR16_MODEL = Path(
+    os.environ.get(
+        "DIRECTIONLAB_UGR16_MODEL",
+        str(PROJECT_ROOT / "reports" / "ugr16_anomaly" / "model.joblib"),
+    )
 )
 
-FRONTEND_FILE = (
-    Path(__file__).resolve().parent
-    / "static"
-    / "index.html"
-)
+FRONTEND_FILE = Path(__file__).resolve().parent / "static" / "index.html"
 
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MB
+MAX_STORED_RESULTS = 50
+RESULT_TTL_SECONDS = 3600
 
-
-# Temporary directory for uploaded files and predictions.
 _TEMP_DIR = TemporaryDirectory(prefix="directionlab_api_")
 RESULTS_DIR = Path(_TEMP_DIR.name)
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def cleanup_results_dir() -> None:
+    """Enforce bounded retention on temporary prediction artifacts."""
+    now = time.time()
+    prediction_files = sorted(
+        RESULTS_DIR.glob("*_predictions.csv"),
+        key=lambda p: p.stat().st_mtime,
+    )
+    retained: list[Path] = []
+    for path in prediction_files:
+        try:
+            age = now - path.stat().st_mtime
+            if age > RESULT_TTL_SECONDS:
+                path.unlink(missing_ok=True)
+            else:
+                retained.append(path)
+        except OSError:
+            continue
+
+    while len(retained) > MAX_STORED_RESULTS:
+        oldest = retained.pop(0)
+        oldest.unlink(missing_ok=True)
+
+
+def check_nfv3_checkpoint_status(checkpoint_path: Path | None = None) -> tuple[bool, bool, str | None]:
+    """Validate checkpoint presence and 27-feature contract compatibility."""
+    ckpt_path = checkpoint_path or DEFAULT_CHECKPOINT
+    if not ckpt_path.is_file():
+        return False, False, f"Checkpoint file not found: {ckpt_path}"
+    try:
+        load_checkpoint(ckpt_path, torch.device("cpu"))
+        return True, True, None
+    except Exception as exc:
+        return True, False, str(exc)
 
 
 # --------------------------------------------------
@@ -66,7 +105,6 @@ def frontend():
             status_code=404,
             detail="Frontend file not found.",
         )
-
     return FRONTEND_FILE.read_text(encoding="utf-8")
 
 
@@ -87,41 +125,53 @@ def root():
 
 @app.get("/health")
 def health():
-    return {
-        "status": "ok",
-        "checkpoint_exists": DEFAULT_CHECKPOINT.is_file(),
+    ckpt_exists, ckpt_compatible, ckpt_error = check_nfv3_checkpoint_status()
+    contract_version = None
+    feature_count = None
+    if ckpt_compatible:
+        try:
+            loaded = load_checkpoint(DEFAULT_CHECKPOINT, torch.device("cpu"))
+            contract_version = str(loaded["config"]["feature_contract_version"])
+            feature_count = len(loaded["feature_columns"])
+        except Exception as exc:
+            ckpt_compatible = False
+            ckpt_error = str(exc)
+
+    payload = {
+        "status": "ok" if ckpt_compatible else "degraded",
+        "available": ckpt_compatible,
+        "checkpoint_exists": ckpt_exists,
+        "checkpoint_compatible": ckpt_compatible,
+        "checkpoint_error": ckpt_error,
+        "feature_contract_version": contract_version,
+        "feature_count": feature_count,
+        "ugr16_model_exists": UGR16_MODEL.is_file(),
         "frontend_exists": FRONTEND_FILE.is_file(),
     }
+    if not ckpt_compatible:
+        return JSONResponse(status_code=503, content=payload)
+    return payload
 
 
 # --------------------------------------------------
 # Upload validation
 # --------------------------------------------------
 
-async def save_uploaded_csv(file: UploadFile, input_path: Path):
-    """
-    Save an uploaded CSV while enforcing the upload-size limit.
-
-    Returns the number of bytes written.
-    """
-
+async def save_uploaded_csv(file: UploadFile, input_path: Path) -> int:
+    """Save an uploaded CSV while enforcing the upload-size limit."""
     total_bytes = 0
 
     with input_path.open("wb") as destination:
         while True:
             chunk = await file.read(1024 * 1024)
-
             if not chunk:
                 break
-
             total_bytes += len(chunk)
-
             if total_bytes > MAX_UPLOAD_BYTES:
                 raise HTTPException(
                     status_code=413,
                     detail="CSV exceeds the 100 MB upload limit.",
                 )
-
             destination.write(chunk)
 
     if total_bytes == 0:
@@ -134,22 +184,25 @@ async def save_uploaded_csv(file: UploadFile, input_path: Path):
 
 
 def inspect_uploaded_dataset(input_path: Path) -> dict:
-    """
-    Detect the uploaded dataset using its CSV column names.
-
-    This inspects the schema. It does not train a model or
-    convert an incompatible dataset into NFv3 features.
-    """
-
+    """Detect the uploaded dataset using its CSV column names."""
     try:
         inspection = inspect_csv(str(input_path))
-
-    except Exception as exc:
+    except (UnicodeDecodeError, csv.Error, pd.errors.ParserError, pd.errors.EmptyDataError) as exc:
         raise HTTPException(
             status_code=400,
             detail={
-                "message": "Could not inspect the uploaded CSV.",
+                "message": "Malformed CSV upload.",
                 "reason": str(exc),
+            },
+        ) from exc
+    except ValueError as exc:
+        msg = str(exc)
+        status = 422 if "Ambiguous duplicate column headers" in msg else 400
+        raise HTTPException(
+            status_code=status,
+            detail={
+                "message": "Invalid CSV header or schema." if status == 422 else "Could not inspect the uploaded CSV.",
+                "reason": msg,
             },
         ) from exc
 
@@ -166,22 +219,50 @@ def run_ugr16_anomaly_prediction(
     input_path: Path,
     output_path: Path,
 ) -> dict:
-    """Score UGR16 rows using the saved unsupervised detector."""
-
+    """Score UGR16 rows using the saved unsupervised detector after full schema checks."""
     if not UGR16_MODEL.is_file():
         raise HTTPException(
-            status_code=500,
+            status_code=503,
             detail={
-                "message": "UGR16 anomaly model not found.",
+                "message": "UGR16 anomaly model is unavailable.",
                 "expected_model": str(UGR16_MODEL),
             },
         )
 
-    saved = joblib.load(UGR16_MODEL)
-    model = saved["model"]
-    features = saved["features"]
+    try:
+        saved = joblib.load(UGR16_MODEL)
+        model = saved["model"]
+        features = list(saved["features"])
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "message": "UGR16 anomaly model failed to load.",
+                "reason": str(exc),
+            },
+        ) from exc
 
-    df = pd.read_csv(input_path, low_memory=False)
+    try:
+        df = pd.read_csv(input_path, low_memory=False)
+    except (UnicodeDecodeError, pd.errors.ParserError, pd.errors.EmptyDataError, csv.Error) as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "message": "Malformed UGR16 CSV file.",
+                "reason": str(exc),
+            },
+        ) from exc
+
+    try:
+        check_no_duplicate_normalized_headers(df.columns)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": "Invalid UGR16 CSV headers.",
+                "reason": str(exc),
+            },
+        ) from exc
 
     if "Row" not in df.columns:
         raise HTTPException(
@@ -194,12 +275,18 @@ def run_ugr16_anomaly_prediction(
         raise HTTPException(
             status_code=422,
             detail={
-                "message": "UGR16 feature columns do not match the model.",
+                "message": "UGR16 CSV does not match the complete expected 134-feature schema.",
                 "missing_features": missing,
+                "required_feature_count": len(features),
             },
         )
 
-    # Preserve the exact feature order used during training.
+    if df.empty:
+        raise HTTPException(
+            status_code=422,
+            detail="UGR16 CSV contains no data rows.",
+        )
+
     X = df[features].apply(pd.to_numeric, errors="coerce")
     X = X.replace([np.inf, -np.inf], np.nan).fillna(0)
     X = np.log1p(X.clip(lower=0))
@@ -212,7 +299,6 @@ def run_ugr16_anomaly_prediction(
         "anomaly_score": scores,
         "is_anomaly": flags,
     })
-
     results.to_csv(output_path, index=False)
 
     return {
@@ -227,71 +313,45 @@ def run_ugr16_anomaly_prediction(
         ),
     }
 
+
 # --------------------------------------------------
 # Prediction route
 # --------------------------------------------------
 
 @app.post("/predict")
 async def predict(file: UploadFile = File(...)):
-    """
-    Detect the CSV schema and run the NFv3 model only when
-    the uploaded file matches the required NFv3 feature schema.
-    """
-
-    # Validate the uploaded filename.
-    if (
-        not file.filename
-        or Path(file.filename).suffix.lower() != ".csv"
-    ):
+    """Detect CSV schema and run NFv3 or UGR16 prediction off the event loop."""
+    if not file.filename or Path(file.filename).suffix.lower() != ".csv":
         raise HTTPException(
             status_code=400,
             detail="Please upload a .csv file.",
         )
 
-    result_id = uuid4().hex
+    cleanup_results_dir()
 
+    result_id = uuid4().hex
     input_path = RESULTS_DIR / f"{result_id}_input.csv"
     output_path = RESULTS_DIR / f"{result_id}_predictions.csv"
 
     try:
-        # ------------------------------------------
-        # 1. Save and validate the uploaded CSV
-        # ------------------------------------------
-
         await save_uploaded_csv(file, input_path)
 
-        # ------------------------------------------
-        # 2. Detect the dataset format
-        # ------------------------------------------
-
-        dataset_info = inspect_uploaded_dataset(input_path)
-
-        detected_dataset = dataset_info.get(
-            "detected_dataset",
-            "Unknown dataset",
-        )
-
-        is_compatible = dataset_info.get(
-            "compatible_with_current_nfv3_schema",
-            False,
-        )
-
-        # ------------------------------------------
-        # 3. Route UGR16 to its own anomaly detector
-        # ------------------------------------------
-
+        dataset_info = await run_in_threadpool(inspect_uploaded_dataset, input_path)
+        detected_dataset = dataset_info.get("detected_dataset", "Unknown dataset")
+        is_compatible = dataset_info.get("compatible_with_current_nfv3_schema", False)
         detection_basis = dataset_info.get("detection_basis", "")
+
         is_ugr16 = (
             "UGR16" in str(detected_dataset).upper()
             or "UGR16" in str(detection_basis).upper()
         )
 
         if is_ugr16:
-            summary = run_ugr16_anomaly_prediction(
-                input_path=input_path,
-                output_path=output_path,
+            summary = await run_in_threadpool(
+                run_ugr16_anomaly_prediction,
+                input_path,
+                output_path,
             )
-
             return {
                 "status": "complete",
                 "result_id": result_id,
@@ -305,10 +365,6 @@ async def predict(file: UploadFile = File(...)):
                 "download_url": f"/results/{result_id}",
             }
 
-        # ------------------------------------------
-        # 4. Reject unsupported feature schemas
-        # ------------------------------------------
-
         if not is_compatible:
             raise HTTPException(
                 status_code=422,
@@ -318,84 +374,68 @@ async def predict(file: UploadFile = File(...)):
                         "NF-UNSW-NB15-v3 model."
                     ),
                     "detected_dataset": detected_dataset,
-                    "detection_basis": dataset_info.get(
-                        "detection_basis"
-                    ),
+                    "detection_basis": detection_basis,
                     "compatible_with_current_nfv3_schema": False,
-                    "nfv3_feature_matches": dataset_info.get(
-                        "nfv3_feature_matches"
-                    ),
-                    "nfv3_required_feature_count": dataset_info.get(
-                        "nfv3_required_feature_count"
-                    ),
-                    "missing_nfv3_features": dataset_info.get(
-                        "missing_nfv3_features",
-                        [],
-                    ),
+                    "nfv3_feature_matches": dataset_info.get("nfv3_feature_matches"),
+                    "nfv3_required_feature_count": dataset_info.get("nfv3_required_feature_count"),
+                    "missing_nfv3_features": dataset_info.get("missing_nfv3_features", []),
                     "next_step": (
-                        "Upload a CSV containing the required "
-                        "NF-UNSW-NB15-v3 features, or use a model "
-                        "trained for this dataset."
+                        "Upload a CSV containing the required 27 NF-UNSW-NB15-v3 "
+                        "model features, or use a model trained for this dataset."
                     ),
                 },
             )
 
-        # ------------------------------------------
-        # 5. Confirm NFv3 checkpoint exists
-        # ------------------------------------------
-
-        if not DEFAULT_CHECKPOINT.is_file():
+        ckpt_exists, ckpt_compatible, ckpt_error = await run_in_threadpool(check_nfv3_checkpoint_status)
+        if not ckpt_exists or not ckpt_compatible:
             raise HTTPException(
-                status_code=500,
+                status_code=503,
                 detail={
-                    "message": "NFv3 model checkpoint not found.",
+                    "message": "NFv3 model checkpoint is unavailable or incompatible.",
                     "checkpoint": str(DEFAULT_CHECKPOINT),
+                    "reason": ckpt_error,
                 },
             )
 
-        # ------------------------------------------
-        # 6. Run the existing NFv3 model
-        # ------------------------------------------
-
-        summary = run_prediction(
-            input_path=str(input_path),
-            checkpoint_path=str(DEFAULT_CHECKPOINT),
-            output_path=str(output_path),
-        )
-
-        # ------------------------------------------
-        # 7. Return prediction results
-        # ------------------------------------------
+        try:
+            summary = await run_in_threadpool(
+                run_prediction,
+                str(input_path),
+                str(DEFAULT_CHECKPOINT),
+                str(output_path),
+            )
+        except (UnicodeDecodeError, csv.Error, pd.errors.ParserError, pd.errors.EmptyDataError) as exc:
+            raise HTTPException(
+                status_code=400,
+                detail={"message": "Malformed CSV input.", "reason": str(exc)},
+            ) from exc
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail={"message": "Invalid NFv3 input CSV.", "reason": str(exc)},
+            ) from exc
 
         return {
             "status": "complete",
             "result_id": result_id,
             "dataset": {
                 "detected_dataset": detected_dataset,
-                "detection_basis": dataset_info.get(
-                    "detection_basis"
-                ),
+                "detection_basis": detection_basis,
+                "feature_contract_version": dataset_info.get("feature_contract_version"),
                 "compatible_with_current_nfv3_schema": True,
-                "nfv3_feature_matches": dataset_info.get(
-                    "nfv3_feature_matches"
-                ),
-                "nfv3_required_feature_count": dataset_info.get(
-                    "nfv3_required_feature_count"
-                ),
+                "nfv3_feature_matches": dataset_info.get("nfv3_feature_matches"),
+                "nfv3_required_feature_count": dataset_info.get("nfv3_required_feature_count"),
             },
             "summary": summary,
             "download_url": f"/results/{result_id}",
         }
 
     except HTTPException:
-        # Preserve expected HTTP status codes and error details.
         output_path.unlink(missing_ok=True)
         raise
 
     except Exception as exc:
-        # Remove incomplete prediction output.
         output_path.unlink(missing_ok=True)
-
         raise HTTPException(
             status_code=500,
             detail={
@@ -415,28 +455,12 @@ async def predict(file: UploadFile = File(...)):
 
 @app.get("/results/{result_id}")
 def download_results(result_id: str):
-    # Only accept IDs generated by this API.
-    if (
-        len(result_id) != 32
-        or any(
-            char not in "0123456789abcdef"
-            for char in result_id
-        )
-    ):
-        raise HTTPException(
-            status_code=404,
-            detail="Result not found.",
-        )
+    if len(result_id) != 32 or any(char not in "0123456789abcdef" for char in result_id):
+        raise HTTPException(status_code=404, detail="Result not found.")
 
-    output_path = (
-        RESULTS_DIR / f"{result_id}_predictions.csv"
-    )
-
+    output_path = RESULTS_DIR / f"{result_id}_predictions.csv"
     if not output_path.is_file():
-        raise HTTPException(
-            status_code=404,
-            detail="Result not found.",
-        )
+        raise HTTPException(status_code=404, detail="Result not found.")
 
     return FileResponse(
         path=output_path,

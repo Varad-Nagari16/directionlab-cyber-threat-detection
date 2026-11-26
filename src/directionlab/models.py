@@ -57,7 +57,14 @@ class DirectionalThreatModel(nn.Module):
     has no pathway for reverse-flow or future records.
     """
 
-    def __init__(self, input_dim: int, hidden_dim: int = 64, classes: int = 2, dropout: float = 0.1) -> None:
+    def __init__(
+        self,
+        input_dim: int,
+        hidden_dim: int = 64,
+        classes: int = 2,
+        dropout: float = 0.1,
+        dilations: tuple[int, ...] = (1, 2, 4, 8),
+    ) -> None:
         super().__init__()
         self.static_encoder = nn.Sequential(
             nn.Linear(input_dim, hidden_dim),
@@ -65,7 +72,7 @@ class DirectionalThreatModel(nn.Module):
             nn.GELU(),
             nn.Dropout(dropout),
         )
-        self.temporal_encoder = CausalTCN(input_dim, hidden_dim, dropout=dropout)
+        self.temporal_encoder = CausalTCN(input_dim, hidden_dim, dilations=dilations, dropout=dropout)
         self.gate = nn.Sequential(nn.Linear(hidden_dim * 2, hidden_dim), nn.Sigmoid())
         self.fusion = nn.Sequential(nn.Linear(hidden_dim * 2, hidden_dim), nn.GELU(), nn.LayerNorm(hidden_dim))
         self.binary_head = nn.Linear(hidden_dim, 1)

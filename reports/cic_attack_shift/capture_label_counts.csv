@@ -1,0 +1,23 @@
+capture,label,traffic_type,rows
+Friday-WorkingHours-Afternoon-DDos.pcap_ISCX,DDoS,attack,128027
+Friday-WorkingHours-Afternoon-DDos.pcap_ISCX,BENIGN,benign,97718
+Friday-WorkingHours-Afternoon-PortScan.pcap_ISCX,PortScan,attack,158930
+Friday-WorkingHours-Afternoon-PortScan.pcap_ISCX,BENIGN,benign,127537
+Friday-WorkingHours-Morning.pcap_ISCX,Bot,attack,1966
+Friday-WorkingHours-Morning.pcap_ISCX,BENIGN,benign,189067
+Monday-WorkingHours.pcap_ISCX,BENIGN,benign,529918
+Thursday-WorkingHours-Afternoon-Infilteration.pcap_ISCX,Infiltration,attack,36
+Thursday-WorkingHours-Afternoon-Infilteration.pcap_ISCX,BENIGN,benign,288566
+Thursday-WorkingHours-Morning-WebAttacks.pcap_ISCX,Web Attack � Brute Force,attack,1507
+Thursday-WorkingHours-Morning-WebAttacks.pcap_ISCX,Web Attack � Sql Injection,attack,21
+Thursday-WorkingHours-Morning-WebAttacks.pcap_ISCX,Web Attack � XSS,attack,652
+Thursday-WorkingHours-Morning-WebAttacks.pcap_ISCX,BENIGN,benign,168186
+Tuesday-WorkingHours.pcap_ISCX,FTP-Patator,attack,7938
+Tuesday-WorkingHours.pcap_ISCX,SSH-Patator,attack,5897
+Tuesday-WorkingHours.pcap_ISCX,BENIGN,benign,432074
+Wednesday-workingHours.pcap_ISCX,DoS GoldenEye,attack,10293
+Wednesday-workingHours.pcap_ISCX,DoS Hulk,attack,231073
+Wednesday-workingHours.pcap_ISCX,DoS Slowhttptest,attack,5499
+Wednesday-workingHours.pcap_ISCX,DoS slowloris,attack,5796
+Wednesday-workingHours.pcap_ISCX,Heartbleed,attack,11
+Wednesday-workingHours.pcap_ISCX,BENIGN,benign,440031

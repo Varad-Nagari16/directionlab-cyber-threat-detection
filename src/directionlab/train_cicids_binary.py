@@ -1,4 +1,7 @@
-"""Train the DirectionLab binary detector on prepared CIC-IDS2017 data."""
+"""Train the DirectionLab binary detector on prepared CIC-IDS2017 data.
+
+For NF-UNSW-NB15-v3 (NFv3) training, use ``python -m directionlab.train_nfv3``.
+"""
 
 from __future__ import annotations
 
@@ -9,7 +12,14 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import torch
-from sklearn.metrics import average_precision_score, f1_score, matthews_corrcoef, precision_score, recall_score, roc_auc_score
+from sklearn.metrics import (
+    average_precision_score,
+    f1_score,
+    matthews_corrcoef,
+    precision_score,
+    recall_score,
+    roc_auc_score,
+)
 from sklearn.preprocessing import StandardScaler
 from torch import nn
 from torch.utils.data import DataLoader, Subset
@@ -22,13 +32,29 @@ def load_split(path: Path, feature_columns: list[str] | None = None) -> tuple[np
     frame = pd.read_csv(path, low_memory=False)
     if "label_binary" not in frame:
         raise ValueError(f"Missing label_binary in {path}")
-    excluded = {"timestamp", "Label", "label_binary", "source_file", "source_host_group", "source_host_id", "Protocol", "Attack"}
+    excluded = {
+        "timestamp",
+        "Label",
+        "label_binary",
+        "source_file",
+        "source_host_group",
+        "source_host_id",
+        "Protocol",
+        "Attack",
+    }
     if feature_columns is None:
         feature_columns = [column for column in frame.columns if column not in excluded]
     missing = [column for column in feature_columns if column not in frame]
     if missing:
         raise ValueError(f"Missing feature columns in {path}: {missing}")
-    x = frame[feature_columns].apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan).fillna(0.0).clip(lower=0).to_numpy(dtype=np.float32)
+    x = (
+        frame[feature_columns]
+        .apply(pd.to_numeric, errors="coerce")
+        .replace([np.inf, -np.inf], np.nan)
+        .fillna(0.0)
+        .clip(lower=0)
+        .to_numpy(dtype=np.float32)
+    )
     y = frame["label_binary"].to_numpy(dtype=np.float32)
     return x, y, feature_columns
 
@@ -73,7 +99,12 @@ def evaluate(model: nn.Module, loader: DataLoader, device: torch.device, thresho
     return metrics_at_threshold(y_true, y_prob, threshold)
 
 
-def calibrate_threshold(model: nn.Module, loader: DataLoader, device: torch.device, target_fpr: float) -> tuple[float, dict[str, float]]:
+def calibrate_threshold(
+    model: nn.Module,
+    loader: DataLoader,
+    device: torch.device,
+    target_fpr: float,
+) -> tuple[float, dict[str, float]]:
     y_true, y_prob = collect_predictions(model, loader, device)
     benign_scores = np.sort(y_prob[y_true == 0])
     if len(benign_scores) == 0:
@@ -109,17 +140,26 @@ def main() -> None:
     if calibration_path.exists():
         calibration_x, calibration_y, _ = load_split(calibration_path, feature_columns)
     validation_path = root / "validation.csv"
-    if validation_path.exists():
+    has_separate_validation = validation_path.exists()
+    if has_separate_validation:
         val_x, val_y, _ = load_split(validation_path, feature_columns)
+        validation_source = "validation.csv"
+        validation_note = "Separate validation.csv partition evaluated independently of calibration.csv."
     elif calibration_x is not None:
         # Final historical split has no separate validation day. Reuse the
-        # calibration day for reporting only; threshold selection remains
-        # explicitly based on this same operational calibration set.
+        # calibration day for reporting only; validation and calibration metrics
+        # are NOT independent. Never touch test.csv during training or tuning.
         val_x, val_y = calibration_x.copy(), calibration_y.copy()
+        validation_source = "reused_calibration_csv_not_independent"
+        validation_note = (
+            "validation.csv is absent; calibration.csv is reused for validation reporting only. "
+            "Validation and calibration metrics are NOT independent."
+        )
+        print(json.dumps({"warning": validation_note}))
     else:
         raise FileNotFoundError("Need validation.csv or calibration.csv")
     test_x, test_y, _ = load_split(root / "test.csv", feature_columns)
-    transformed, scaler = transform(train_x, val_x, *( [calibration_x] if calibration_x is not None else []), test_x)
+    transformed, scaler = transform(train_x, val_x, *([calibration_x] if calibration_x is not None else []), test_x)
     train_x, val_x = transformed[0], transformed[1]
     if calibration_x is not None:
         calibration_x = transformed[2]
@@ -174,7 +214,7 @@ def main() -> None:
     calibrated_threshold, threshold_calibrated_metrics = calibrate_threshold(model, threshold_loader, device, args.target_fpr)
     test_metrics = evaluate(model, test_loader, device, calibrated_threshold)
     results = {
-        "dataset": "NetFlow v3 NF-UNSW-NB15 direction-masked experiment",
+        "dataset": "CIC-IDS2017 MachineLearningCVE",
         "task": "binary benign-vs-attack classification",
         "feature_columns": feature_columns,
         "feature_count": len(feature_columns),
@@ -183,16 +223,33 @@ def main() -> None:
         "validation_rows_evaluated": eval_count(len(val_ds)),
         "calibration_rows_evaluated": eval_count(len(calibration_ds)) if calibration_ds is not None else 0,
         "test_rows_evaluated": eval_count(len(test_ds)),
+        "validation_source": validation_source,
+        "validation_independent_of_calibration": has_separate_validation,
+        "validation_calibration_note": validation_note,
+        "test_used_for_selection_or_tuning": False,
         "device": str(device),
         "epochs": epochs,
         "test_metrics": test_metrics,
         "calibrated_threshold": calibrated_threshold,
         "target_fpr": args.target_fpr,
         "threshold_calibration_metrics": threshold_calibrated_metrics,
-        "directionality_caveat": "The source NetFlow v3 archive contains both-direction fields. This experiment excludes reverse-direction fields before modeling but is direction-masked rather than proof of physical one-way collection.",
+        "directionality_caveat": (
+            "CICFlowMeter flow aggregates may summarize both directions; "
+            "this is a binary flow-based prototype, not proof of strict one-way deployment validity."
+        ),
     }
     (output_dir / "results.json").write_text(json.dumps(results, indent=2) + "\n")
-    torch.save({"model": model.state_dict(), "config": vars(args), "feature_columns": feature_columns, "scaler_mean": scaler.mean_.tolist(), "scaler_scale": scaler.scale_.tolist(), "results": results}, output_dir / "model.pt")
+    torch.save(
+        {
+            "model": model.state_dict(),
+            "config": vars(args),
+            "feature_columns": feature_columns,
+            "scaler_mean": scaler.mean_.tolist(),
+            "scaler_scale": scaler.scale_.tolist(),
+            "results": results,
+        },
+        output_dir / "model.pt",
+    )
     print(json.dumps({"status": "complete", "test_metrics": test_metrics}, sort_keys=True))
 
 

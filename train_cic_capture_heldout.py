@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data" / "raw" / "CIC-IDS2017" / "MachineLearningCVE"
 OUT_DIR = ROOT / "reports" / "cic_capture_heldout"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
+SCORE_OUT = OUT_DIR / "portscan_bot_scores.csv"
 
 SEED = 42
 TRAIN_CAP_PER_LABEL_PER_FILE = 50_000
@@ -182,6 +183,10 @@ def main():
             f"Expected at least 3 CIC CSV files in {DATA_DIR}; found {len(files)}"
         )
 
+    # Start a fresh diagnostic export for this run.
+    if SCORE_OUT.exists():
+        SCORE_OUT.unlink()
+
     print(f"Found {len(files)} captures.")
     print("Loading capture schemas...")
     # Derive a consistent feature schema across all captures. Using the
@@ -281,6 +286,27 @@ def main():
 
             test_scores = model.predict_proba(x_test_full[cols])[:, 1]
             metrics, test_pred = evaluate(y_test, test_scores, threshold)
+
+            # Save row-level scores for the PortScan and Bot investigations.
+            target_captures = {
+                "Friday-WorkingHours-Afternoon-PortScan.pcap_ISCX.csv",
+                "Friday-WorkingHours-Morning.pcap_ISCX.csv",
+            }
+            if held_path.name in target_captures:
+                score_df = pd.DataFrame({
+                    "heldout_capture": held_path.name,
+                    "variant": variant_name,
+                    "label": labels_test.to_numpy(),
+                    "attack_probability": test_scores,
+                    "threshold": threshold,
+                    "predicted_attack": test_pred,
+                })
+                score_df.to_csv(
+                    SCORE_OUT,
+                    mode="a",
+                    header=not SCORE_OUT.exists(),
+                    index=False,
+                )
             result = {
                 "heldout_capture": held_path.name,
                 "variant": variant_name,

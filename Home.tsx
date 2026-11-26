@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+﻿import { useEffect, useState } from "react";
 import {
   Activity,
   ArrowDownRight,
@@ -14,7 +14,6 @@ import {
   FileCheck2,
   FlaskConical,
   Gauge,
-  GitBranch,
   Layers3,
   LockKeyhole,
   Menu,
@@ -22,7 +21,6 @@ import {
   Radar,
   ShieldCheck,
   Sparkles,
-  TerminalSquare,
   X,
   Zap,
 } from "lucide-react";
@@ -138,7 +136,10 @@ export default function Home() {
             <h1>Detect threats.<br /><em>Keep direction.</em></h1>
             <p className="hero-lede">An AI framework for finding cyber threats in unidirectional IP traffic using only what a one-way monitor can actually observe.</p>
             <div className="hero-actions">
-              <button className="primary-button" onClick={() => scrollToId("#method")}>Explore the method <ArrowUpRight size={17} /></button>
+              <a className="primary-button" href="/app">
+                Open Detection Dashboard <ArrowUpRight size={17} />
+              </a>
+              <button className="text-button" onClick={() => scrollToId("#method")}>Explore the method <ArrowUpRight size={17} /></button>
               <button className="text-button" onClick={() => scrollToId("#evidence")}>Read the evidence policy <ArrowDownRight size={17} /></button>
             </div>
             <div className="hero-footnote"><Check size={14} /> No experimental results claimed at this stage</div>

@@ -1,48 +1,34 @@
+"""Dataset schema detection and validation helpers."""
+
+from __future__ import annotations
 
 import csv
 import re
 from pathlib import Path
 
+from directionlab.sequences import (
+    NFV3_FEATURE_CONTRACT_VERSION,
+    NFV3_MODEL_FEATURES,
+    PROHIBITED_TIMESTAMP_FEATURES,
+    check_no_duplicate_normalized_headers,
+    normalize_column_name,
+)
 
-# Features required by the current NF-UNSW-NB15-v3 model.
-NFV3_REQUIRED_FEATURES = [
-    "PROTOCOL",
-    "L7_PROTO",
-    "FLOW_DURATION_MILLISECONDS",
-    "MIN_TTL",
-    "MAX_TTL",
-    "LONGEST_FLOW_PKT",
-    "SHORTEST_FLOW_PKT",
-    "MIN_IP_PKT_LEN",
-    "MAX_IP_PKT_LEN",
-    "SRC_TO_DST_SECOND_BYTES",
-    "SRC_TO_DST_AVG_THROUGHPUT",
-    "NUM_PKTS_UP_TO_128_BYTES",
-    "NUM_PKTS_128_TO_256_BYTES",
-    "NUM_PKTS_256_TO_512_BYTES",
-    "NUM_PKTS_512_TO_1024_BYTES",
-    "NUM_PKTS_1024_TO_1514_BYTES",
-    "TCP_WIN_MAX_IN",
-    "ICMP_TYPE",
-    "ICMP_IPV4_TYPE",
-    "DNS_QUERY_ID",
-    "DNS_QUERY_TYPE",
-    "DNS_TTL_ANSWER",
-    "FTP_COMMAND_RET_CODE",
-    "SRC_TO_DST_IAT_MIN",
-    "SRC_TO_DST_IAT_MAX",
-    "SRC_TO_DST_IAT_AVG",
-    "SRC_TO_DST_IAT_STDDEV",
-    "FLOW_START_MILLISECONDS",
-    "FLOW_END_MILLISECONDS",
-]
+# Canonical 27 model features required by the current NF-UNSW-NB15-v3 contract.
+NFV3_REQUIRED_FEATURES = list(NFV3_MODEL_FEATURES)
+NFV3_TIMESTAMP_METADATA = list(PROHIBITED_TIMESTAMP_FEATURES)
+
+UGR16_SIGNATURE_COLUMNS = {
+    normalize_column_name("Row"),
+    normalize_column_name("srcip_private"),
+    normalize_column_name("dport_http"),
+    normalize_column_name("protocol_tcp"),
+}
 
 
 def normalize_column(name: str) -> str:
     """Normalize a column name for comparisons."""
-    name = name.strip().replace("\ufeff", "").lower()
-    name = re.sub(r"[^a-z0-9]+", "_", name)
-    return name.strip("_")
+    return normalize_column_name(name)
 
 
 def read_csv_columns(csv_path: str | Path) -> list[str]:
@@ -55,10 +41,12 @@ def read_csv_columns(csv_path: str | Path) -> list[str]:
     with path.open(
         "r",
         encoding="utf-8-sig",
-        errors="replace",
+        errors="strict",
         newline="",
     ) as file:
         sample = file.read(65536)
+        if not sample.strip():
+            raise ValueError("The CSV file is empty.")
         file.seek(0)
 
         try:
@@ -83,32 +71,30 @@ def read_csv_columns(csv_path: str | Path) -> list[str]:
             "Could not find a valid header row in the CSV."
         )
 
+    if any(not column for column in columns):
+        raise ValueError("CSV header contains empty column names.")
+
     return columns
 
 
 def detect_dataset(columns: list[str]) -> dict:
-    """
-    Guess a dataset family from column names.
+    """Guess a dataset family from column names and validate NFv3 contract compatibility."""
+    norm_to_raw = check_no_duplicate_normalized_headers(columns)
+    normalized = set(norm_to_raw.keys())
 
-    Detection is heuristic. It does not prove the dataset's
-    origin and does not guarantee model compatibility.
-    """
-    normalized = {
-        normalize_column(column)
-        for column in columns
-    }
-
-    # NF-UNSW-NB15-v3 / current model feature schema.
-    required = {
-        normalize_column(feature)
-        for feature in NFV3_REQUIRED_FEATURES
-    }
-
+    required = {normalize_column(feature) for feature in NFV3_REQUIRED_FEATURES}
     nfv3_matches = len(required & normalized)
+    missing_nfv3 = sorted(
+        feature for feature in NFV3_REQUIRED_FEATURES if normalize_column(feature) not in normalized
+    )
 
-    if required.issubset(normalized):
+    has_nfv3_start_ts = normalize_column("FLOW_START_MILLISECONDS") in normalized
+    has_nfv3_end_ts = normalize_column("FLOW_END_MILLISECONDS") in normalized
+    has_source_host_id = normalize_column("source_host_id") in normalized
+
+    if not missing_nfv3:
         dataset = "NF-UNSW-NB15-v3"
-        confidence = "feature-schema match"
+        confidence = "27-feature canonical NFv3 contract match"
 
     # Common CICFlowMeter columns.
     elif {
@@ -130,29 +116,27 @@ def detect_dataset(columns: list[str]) -> dict:
         dataset = "UNSW-NB15"
         confidence = "likely UNSW-NB15 format"
 
-    # Some UGR16-derived files use expanded categorical fields.
-    elif (
-        "srcipprivate" in normalized
-        or "dporthttp" in normalized
-        or "protocoltcp" in normalized
-    ):
+    # Require the full UGR16 header signature rather than a single column.
+    elif UGR16_SIGNATURE_COLUMNS.issubset(normalized):
         dataset = "UGR16 / one-hot encoded flow data"
-        confidence = "possible UGR16-derived format"
+        confidence = "UGR16 schema signature matched"
 
     else:
         dataset = "Unknown / custom CSV"
         confidence = "no known schema matched"
 
-    missing_nfv3 = sorted(required - normalized)
-
     return {
         "detected_dataset": dataset,
         "detection_basis": confidence,
+        "feature_contract_version": NFV3_FEATURE_CONTRACT_VERSION,
         "column_count": len(columns),
         "nfv3_feature_matches": nfv3_matches,
         "nfv3_required_feature_count": len(required),
         "compatible_with_current_nfv3_schema": not missing_nfv3,
         "missing_nfv3_features": missing_nfv3,
+        "has_nfv3_timestamps": has_nfv3_start_ts,
+        "has_nfv3_end_timestamp": has_nfv3_end_ts,
+        "has_source_host_id": has_source_host_id,
         "columns": columns,
     }
 
