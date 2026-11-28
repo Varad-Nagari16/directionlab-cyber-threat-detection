@@ -1121,3 +1121,577 @@ def test_api_default_27f_checkpoint_health_frontend_and_labeled_eval(tmp_path, m
     assert dl2_df["source_host_id"].tolist() == labeled_df["source_host_id"].tolist()
 
 
+# ---------------------------------------------------------------------------
+# Experimental 3.x categorical feature contracts & 12-fold evaluation
+# ---------------------------------------------------------------------------
+
+def test_l7_proto_canonical_formatter_parity_and_collisions(tmp_path):
+    from directionlab.nfv3_preprocessing import (
+        NA_TOKEN,
+        format_l7_proto_token,
+        read_csv_with_raw_categoricals,
+    )
+    from directionlab.sequences import NFV3_MODEL_FEATURES
+
+    assert format_l7_proto_token("7.5") == "7.5"
+    assert format_l7_proto_token(7.5) == "7.5"
+    assert format_l7_proto_token("7.37") == "7.37"
+    assert format_l7_proto_token(7.37) == "7.37"
+    assert format_l7_proto_token("7.126") == "7.126"
+    assert format_l7_proto_token(np.float64(7.126)) == "7.126"
+    assert format_l7_proto_token("7.0") == "7"
+    assert format_l7_proto_token("0") == "0"
+    assert format_l7_proto_token(0.0) == "0"
+    assert format_l7_proto_token("") == NA_TOKEN
+    assert format_l7_proto_token(np.nan) == NA_TOKEN
+    assert format_l7_proto_token("-1") == NA_TOKEN
+
+    # Avoid 6-decimal rounding collisions when raw strings are preserved.
+    assert format_l7_proto_token("7.1234561") == "7.1234561"
+    assert format_l7_proto_token("7.1234562") == "7.1234562"
+    assert format_l7_proto_token("7.1234561") != format_l7_proto_token("7.1234562")
+    # Demonstrate binary float32 imprecision if raw string preservation were bypassed.
+    assert format_l7_proto_token(float(np.float32(7.126))) != "7.126"
+
+    # CSV reader preserves exact decimal strings prior to float conversion.
+    rows = _make_nfv3_rows(3, hosts=["h1", "h1", "h1"], timestamps=[10, 20, 30])
+    df = pd.DataFrame(rows)
+    df["L7_PROTO"] = ["7.5", "7.37", "7.126"]
+    csv_path = tmp_path / "l7_strings.csv"
+    df.to_csv(csv_path, index=False)
+
+    raw_df, _, _ = read_csv_with_raw_categoricals(
+        csv_path,
+        required_features=NFV3_MODEL_FEATURES,
+        categorical_columns=["L7_PROTO"],
+    )
+    assert [format_l7_proto_token(v) for v in raw_df["L7_PROTO"].tolist()] == ["7.5", "7.37", "7.126"]
+
+
+def test_categorical_zero_na_unk_icmp_masking_and_sorted_vocabularies(tmp_path):
+    from directionlab.dataset_support import inspect_csv_for_contract
+    from directionlab.nfv3_preprocessing import (
+        NA_TOKEN,
+        UNK_TOKEN,
+        FeaturePreprocessor,
+        read_csv_with_raw_categoricals,
+    )
+    from directionlab.sequences import get_contract_required_features
+
+    # Build a synthetic training CSV with explicit 0s, missing cells, and TCP ICMP artifacts.
+    rows = _make_nfv3_rows(8, hosts=["h1"] * 8, timestamps=[i * 10 for i in range(8)])
+    for i, r in enumerate(rows):
+        r["PROTOCOL"] = [0, 1, 1, 6, 17, 6, 1, 6][i]
+        r["L7_PROTO"] = ["0", "7.5", "7.37", "7.126", "37", "", "7.37", "0"][i]
+        r["FTP_COMMAND_RET_CODE"] = [0, 0, 220, 230, 0, 220, 0, 0][i]
+        r["DNS_QUERY_TYPE"] = [0, 0, 0, 0, 1, 28, 0, 0][i]
+        # Row 1: valid ICMP type 0; Row 2: valid ICMP type 8; Row 6: NaN ICMP on ICMP; Rows 3,5,7: TCP ICMP artifact
+        r["ICMP_IPV4_TYPE"] = [0, 0, 8, 199, 0, 56, np.nan, 212][i]
+
+    df = pd.DataFrame(rows)
+    df.loc[5, "PROTOCOL"] = np.nan
+    train_csv = tmp_path / "train_cat.csv"
+    df.to_csv(train_csv, index=False)
+
+    contract = "3.2.1-nfv3-cat-icmp-masked"
+    req_feats = get_contract_required_features(contract)
+    cat_cols = ["PROTOCOL", "L7_PROTO", "FTP_COMMAND_RET_CODE", "DNS_QUERY_TYPE", "ICMP_IPV4_TYPE"]
+    raw_train, _, _ = read_csv_with_raw_categoricals(
+        train_csv,
+        required_features=req_feats,
+        categorical_columns=cat_cols,
+    )
+
+    prep = FeaturePreprocessor.fit(
+        raw_train,
+        contract,
+        min_counts={"PROTOCOL": 1, "L7_PROTO": 1, "FTP_COMMAND_RET_CODE": 1, "DNS_QUERY_TYPE": 1, "ICMP_IPV4_TYPE": 1},
+    )
+
+    spec_map = {s.column: s for s in prep.categorical_specs}
+    # PROTOCOL sorted numerically, preserves "0" as valid token, ends with [<NA>, <UNK>].
+    assert spec_map["PROTOCOL"].tokens == ("0", "1", "6", "17", NA_TOKEN, UNK_TOKEN)
+    # L7_PROTO sorted numerically by Decimal (7.126 < 7.37 < 7.5), preserves "0" separately from <NA>.
+    assert spec_map["L7_PROTO"].tokens == ("0", "7.126", "7.37", "7.5", "37", NA_TOKEN, UNK_TOKEN)
+    # FTP and DNS map 0 -> <NA> and retain sorted positive codes.
+    assert spec_map["FTP_COMMAND_RET_CODE"].tokens == ("220", "230", NA_TOKEN, UNK_TOKEN)
+    assert spec_map["DNS_QUERY_TYPE"].tokens == ("1", "28", NA_TOKEN, UNK_TOKEN)
+    # Masked ICMP keeps "0" and "8" from PROTOCOL == 1 rows, ignoring TCP 199/56/212 and ICMP NaN.
+    assert spec_map["ICMP_IPV4_TYPE"].tokens == ("0", "8", NA_TOKEN, UNK_TOKEN)
+
+    # Transform inference rows with unseen values and verify exact routing.
+    eval_rows = _make_nfv3_rows(4, hosts=["h2"] * 4, timestamps=[10, 20, 30, 40])
+    # Row 0: PROTOCOL=0 (valid "0"), L7="999" (unseen <UNK>), FTP=0 (<NA>), DNS=999 (<UNK>), ICMP=8 on TCP (<NA>)
+    # Row 1: PROTOCOL=89 (unseen <UNK>), L7=NaN (<NA>), FTP=530 (<UNK>), DNS=0 (<NA>), ICMP=42 on PROTO=1 (<UNK>)
+    # Row 2: PROTOCOL=1, ICMP=NaN -> must map to <NA>, NOT "0"!
+    # Row 3: PROTOCOL=1, ICMP=0 -> genuine "0"!
+    eval_rows[0].update({"PROTOCOL": 0, "L7_PROTO": "999", "FTP_COMMAND_RET_CODE": 0, "DNS_QUERY_TYPE": 999, "ICMP_IPV4_TYPE": 8})
+    eval_rows[1].update({"PROTOCOL": 89, "L7_PROTO": np.nan, "FTP_COMMAND_RET_CODE": 530, "DNS_QUERY_TYPE": 0, "ICMP_IPV4_TYPE": 42})
+    eval_rows[1]["PROTOCOL"] = 1
+    eval_rows[2].update({"PROTOCOL": 1, "L7_PROTO": "7.5", "FTP_COMMAND_RET_CODE": 0, "DNS_QUERY_TYPE": 0, "ICMP_IPV4_TYPE": np.nan})
+    eval_rows[3].update({"PROTOCOL": 1, "L7_PROTO": "0", "FTP_COMMAND_RET_CODE": 0, "DNS_QUERY_TYPE": 0, "ICMP_IPV4_TYPE": 0})
+    eval_csv = tmp_path / "eval_cat.csv"
+    pd.DataFrame(eval_rows).to_csv(eval_csv, index=False)
+
+    raw_eval, _, _ = read_csv_with_raw_categoricals(eval_csv, required_features=req_feats, categorical_columns=cat_cols)
+    enc = prep.transform(raw_eval)
+    assert enc.shape == (4, prep.encoded_dim)
+
+    name_to_idx = {n: idx for idx, n in enumerate(prep.encoded_feature_names)}
+    assert enc[0, name_to_idx["PROTOCOL__0"]] == 1.0
+    assert enc[0, name_to_idx["L7_PROTO__<UNK>"]] == 1.0
+    assert enc[0, name_to_idx["FTP_COMMAND_RET_CODE__<NA>"]] == 1.0
+    assert enc[0, name_to_idx["DNS_QUERY_TYPE__<UNK>"]] == 1.0
+    assert enc[0, name_to_idx["ICMP_IPV4_TYPE__<NA>"]] == 1.0  # TCP masked to <NA>
+    assert enc[1, name_to_idx["ICMP_IPV4_TYPE__<UNK>"]] == 1.0  # unseen 42 on PROTO=1 -> <UNK>
+    assert enc[2, name_to_idx["ICMP_IPV4_TYPE__<NA>"]] == 1.0  # missing ICMP on PROTO=1 -> <NA>, never "0"
+    assert enc[3, name_to_idx["ICMP_IPV4_TYPE__0"]] == 1.0     # genuine ICMP type 0 on PROTO=1
+
+    # Ablated schema inspection: dropping DNS_QUERY_ID fails 2.0.0-nfv3-27f, passes 3.1.0-nfv3-cat-no-dnsid.
+    no_dnsid_csv = tmp_path / "no_dnsid.csv"
+    df.drop(columns=["DNS_QUERY_ID"]).to_csv(no_dnsid_csv, index=False)
+    rep_27 = inspect_csv_for_contract(no_dnsid_csv, "2.0.0-nfv3-27f")
+    rep_e2 = inspect_csv_for_contract(no_dnsid_csv, "3.1.0-nfv3-cat-no-dnsid")
+    assert rep_27["compatible_with_current_nfv3_schema"] is False
+    assert rep_e2["target_contract_compatible"] is True
+
+
+def test_categorical_sequence_left_pad_vs_missing_and_causality(tmp_path):
+    from directionlab.models import DirectionalThreatModel
+    from directionlab.nfv3_preprocessing import FeaturePreprocessor, read_csv_with_raw_categoricals
+    from directionlab.sequences import HostCausalSequenceDataset, get_contract_required_features
+
+    rows = _make_nfv3_rows(4, hosts=["hA", "hA", "hB", "hB"], timestamps=[10, 20, 10, 20])
+    # Give hA row 0 all missing categoricals to contrast against left zero-padding.
+    rows[0].update({"PROTOCOL": np.nan, "L7_PROTO": np.nan, "FTP_COMMAND_RET_CODE": 0, "DNS_QUERY_TYPE": 0})
+    rows[1].update({"PROTOCOL": 6, "L7_PROTO": "7.37", "FTP_COMMAND_RET_CODE": 220, "DNS_QUERY_TYPE": 0})
+    rows[2].update({"PROTOCOL": 17, "L7_PROTO": "5", "FTP_COMMAND_RET_CODE": 0, "DNS_QUERY_TYPE": 1})
+    rows[3].update({"PROTOCOL": 6, "L7_PROTO": "7.5", "FTP_COMMAND_RET_CODE": 230, "DNS_QUERY_TYPE": 0})
+    csv_path = tmp_path / "seq_cat.csv"
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+
+    contract = "3.0.0-nfv3-cat-v1"
+    raw_df, _, _ = read_csv_with_raw_categoricals(
+        csv_path,
+        required_features=get_contract_required_features(contract),
+        categorical_columns=["PROTOCOL", "L7_PROTO", "FTP_COMMAND_RET_CODE", "DNS_QUERY_TYPE"],
+    )
+    prep = FeaturePreprocessor.fit(
+        raw_df,
+        contract,
+        min_counts={"PROTOCOL": 1, "L7_PROTO": 1, "FTP_COMMAND_RET_CODE": 1, "DNS_QUERY_TYPE": 1},
+    )
+    x_enc = prep.transform(raw_df)
+    n_cont = len(prep.continuous_features)
+    hosts = np.array(["hA", "hA", "hB", "hB"])
+    ts = np.array([10.0, 20.0, 10.0, 20.0])
+    ds = HostCausalSequenceDataset(x_enc, np.zeros(4, dtype=np.float32), hosts, history=4, timestamps=ts)
+
+    # First row of hB (idx=2): slots 0..2 are left-padded (all 0.0), slot 3 is real hB row 0.
+    cur_b0, seq_b0, _ = ds[2]
+    assert torch.all(seq_b0[:3] == 0.0)
+    assert seq_b0[0, n_cont:].sum().item() == 0.0
+    assert cur_b0[n_cont:].sum().item() == len(prep.categorical_specs)
+
+    # First row of hA (idx=0) has all-<NA> categoricals -> categorical sum == 4.0, distinct from left-padding 0.0.
+    cur_a0, seq_a0, _ = ds[0]
+    assert torch.all(seq_a0[:3] == 0.0)
+    assert cur_a0[n_cont:].sum().item() == len(prep.categorical_specs)
+
+    # Modifying future row hA[1] must not change hA[0] prediction.
+    model = DirectionalThreatModel(input_dim=prep.encoded_dim, hidden_dim=12, classes=2).eval()
+    with torch.no_grad():
+        out_before = model(cur_a0.unsqueeze(0), seq_a0.unsqueeze(0))["binary_logit"]
+    raw_future = raw_df.copy()
+    raw_future.loc[1, "L7_PROTO"] = "999"
+    raw_future.loc[1, "FLOW_DURATION_MILLISECONDS"] = 999999.0
+    ds_fut = HostCausalSequenceDataset(prep.transform(raw_future), np.zeros(4, dtype=np.float32), hosts, history=4, timestamps=ts)
+    cur_a0_f, seq_a0_f, _ = ds_fut[0]
+    with torch.no_grad():
+        out_after = model(cur_a0_f.unsqueeze(0), seq_a0_f.unsqueeze(0))["binary_logit"]
+    torch.testing.assert_close(out_before, out_after)
+
+
+def test_experimental_checkpoint_tampering_and_synthetic_12fold_eval(tmp_path):
+    from pathlib import Path
+    import shutil
+    from directionlab.evaluate_nfv3_12fold import evaluate_experiment_folds
+    from directionlab.predict_nfv3 import load_checkpoint, run_prediction
+    from directionlab.train_nfv3 import train_nfv3
+
+    folds_root = tmp_path / "folds"
+    ckpts_root = tmp_path / "ckpts_e3b"
+
+    def _write_fold_csvs(fold_idx: int) -> Path:
+        fold_dir = folds_root / f"fold_{fold_idx:02d}"
+        fold_dir.mkdir(parents=True, exist_ok=True)
+        for split_name, offset, n_rows, hosts in [
+            ("train", 0 + fold_idx, 12, [f"f{fold_idx}_tr_{(i // 2) % 2}" for i in range(12)]),
+            ("calibration", 20 + fold_idx, 8, [f"f{fold_idx}_cal_{(i // 2) % 2}" for i in range(8)]),
+            ("test", 40 + fold_idx, 8, [f"f{fold_idx}_te_{(i // 2) % 2}" for i in range(8)]),
+        ]:
+            rows = _make_nfv3_rows(
+                n_rows,
+                hosts=hosts,
+                timestamps=[1000 + i * 10 for i in range(n_rows)],
+                include_label=True,
+                seed_offset=offset,
+            )
+            for i, r in enumerate(rows):
+                r["PROTOCOL"] = [1, 6, 17, 6][i % 4]
+                r["L7_PROTO"] = ["7.37", "7.5", "5", "37"][i % 4]
+                r["FTP_COMMAND_RET_CODE"] = [0, 220, 0, 230][i % 4]
+                r["DNS_QUERY_TYPE"] = [0, 0, 1, 0][i % 4]
+                r["ICMP_IPV4_TYPE"] = [0 if i % 8 == 0 else 8, 199, 0, 56][i % 4]
+            df = pd.DataFrame(rows)
+            if split_name == "test" and fold_idx == 1:
+                df = df.iloc[::-1].reset_index(drop=True)
+            df.to_csv(fold_dir / f"{split_name}.csv", index=False)
+        return fold_dir
+
+    # Train folds 01 and 02 directly and materialize synthetic checkpoints for folds 03..12.
+    for fold_idx in range(1, 13):
+        fold_dir = _write_fold_csvs(fold_idx)
+        ckpt_dir = ckpts_root / f"fold_{fold_idx:02d}"
+        if fold_idx <= 2:
+            res = train_nfv3(
+                data_root=fold_dir,
+                output_dir=ckpt_dir,
+                epochs=1,
+                batch_size=4,
+                history=3,
+                hidden_dim=12,
+                dropout=0.1,
+                dilations=(1, 2),
+                max_train=0,
+                max_eval=0,
+                feature_contract="3.2.1-nfv3-cat-icmp-masked",
+                min_counts={"PROTOCOL": 1, "L7_PROTO": 1, "FTP_COMMAND_RET_CODE": 1, "DNS_QUERY_TYPE": 1, "ICMP_IPV4_TYPE": 1},
+            )
+            assert res["feature_contract_version"] == "3.2.1-nfv3-cat-icmp-masked"
+            assert "tp" in res["test_metrics"] and "specificity" in res["test_metrics"]
+            assert "test_metrics_at_05" in res
+            assert res["test_host_metrics"]["n_benign_hosts"] == 2
+            assert res["training_controls"]["optimizer"] == "AdamW"
+        else:
+            ckpt_dir.mkdir(parents=True)
+            shutil.copy2(ckpts_root / "fold_01" / "model.pt", ckpt_dir / "model.pt")
+
+    # Run inference on fold_01 test CSV using trained 3.x checkpoint.
+    ckpt_01 = ckpts_root / "fold_01" / "model.pt"
+    loaded_01 = load_checkpoint(ckpt_01, torch.device("cpu"))
+    assert loaded_01["config"]["input_dim"] == loaded_01["preprocessing"]["encoded_dim"]
+    pred_csv = tmp_path / "e3b_preds.csv"
+    pred_sum = run_prediction(folds_root / "fold_01" / "test.csv", checkpoint_path=ckpt_01, output_path=pred_csv)
+    assert pred_sum["prediction_rows"] == 8
+    assert pred_sum["evaluation"]["rows_evaluated"] == 8
+
+    # Reject tampered preprocessing metadata.
+    bad_ckpt = tmp_path / "tampered.pt"
+    tampered = torch.load(ckpt_01, map_location="cpu", weights_only=False)
+    tampered["preprocessing"]["encoded_dim"] += 1
+    torch.save(tampered, bad_ckpt)
+    try:
+        load_checkpoint(bad_ckpt, torch.device("cpu"))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Expected load_checkpoint to reject tampered preprocessing encoded_dim")
+
+    bad_vocab_ckpt = tmp_path / "tampered_vocab.pt"
+    tampered2 = torch.load(ckpt_01, map_location="cpu", weights_only=False)
+    tampered2["preprocessing"]["categorical_specs"][0]["tokens"].reverse()
+    torch.save(tampered2, bad_vocab_ckpt)
+    try:
+        load_checkpoint(bad_vocab_ckpt, torch.device("cpu"))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Expected load_checkpoint to reject unsorted/tampered categorical vocabulary")
+
+    # Complete 12-fold 100%-row evaluation across all 3 threshold regimes.
+    eval_out = tmp_path / "eval_summary"
+    report = evaluate_experiment_folds(
+        checkpoints_dir=ckpts_root,
+        data_root=folds_root,
+        output_dir=eval_out,
+        target_fpr=0.01,
+        batch_size=4,
+        expected_contract="3.2.1-nfv3-cat-icmp-masked",
+    )
+    assert report["fold_count"] == 12
+    assert report["contract_version"] == "3.2.1-nfv3-cat-icmp-masked"
+    assert set(report["regimes"].keys()) == {"per_fold_calibrated", "fixed_0.5", "global_pooled_calibration"}
+    assert report["regimes"]["per_fold_calibrated"]["role"] == "primary"
+    assert report["regimes"]["fixed_0.5"]["role"] == "uncalibrated_reference"
+    assert report["regimes"]["global_pooled_calibration"]["role"] == "exploratory_comparison_only"
+    assert "universal" in report["global_threshold_disclaimer"].lower()
+
+    for reg in report["regimes"].values():
+        assert reg["test_benign_host_fpr_summary"]["n_benign_hosts"] == 24
+        assert reg["test_macro_summary"]["aggregation_method"] == "macro_fold_unweighted_over_12_folds"
+        assert "median" in reg["test_macro_summary"]["f1"]
+        assert "auroc" in reg["test_macro_summary"]
+        assert "average_precision" in reg["test_macro_summary"]
+        pooled = reg["test_pooled_summary"]
+        assert pooled["aggregation_method"] == "summed_confusion_counts_across_12_folds"
+        assert pooled["rows"] == 96
+        assert "auroc" not in pooled and "average_precision" not in pooled
+        assert "pooled_ranking_metrics_omitted_reason" in pooled
+        for f_rec in reg["test_folds"]:
+            assert "achieved_calibration_fpr" in f_rec and "achieved_test_fpr" in f_rec
+    assert (eval_out / "evaluation_12fold_summary.json").is_file()
+    assert (eval_out / "per_fold_test_metrics.csv").is_file()
+    assert (eval_out / "per_host_test_metrics.csv").is_file()
+
+    # Error handling: expected_contract mismatch raises ValueError.
+    try:
+        evaluate_experiment_folds(
+            checkpoints_dir=ckpts_root,
+            data_root=folds_root,
+            output_dir=tmp_path / "eval_bad_contract",
+            expected_contract="3.0.0-nfv3-cat-v1",
+        )
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Expected expected_contract mismatch to fail")
+
+    # Error handling: mixed contract versions across folds rejected.
+    ckpts_mixed = tmp_path / "ckpts_mixed"
+    shutil.copytree(ckpts_root, ckpts_mixed)
+    shutil.copy2(_make_nfv3_checkpoint(tmp_path / "e0_fold12.pt"), ckpts_mixed / "fold_12" / "model.pt")
+    try:
+        evaluate_experiment_folds(
+            checkpoints_dir=ckpts_mixed,
+            data_root=folds_root,
+            output_dir=tmp_path / "eval_mixed",
+        )
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Expected mixed feature contracts across 12 folds to fail")
+
+    # Error handling: missing fold checkpoint rejected cleanly.
+    ckpts_missing = tmp_path / "ckpts_missing"
+    shutil.copytree(ckpts_root, ckpts_missing)
+    (ckpts_missing / "fold_12" / "model.pt").unlink()
+    try:
+        evaluate_experiment_folds(
+            checkpoints_dir=ckpts_missing,
+            data_root=folds_root,
+            output_dir=tmp_path / "eval_missing_ckpt",
+        )
+    except FileNotFoundError:
+        pass
+    else:
+        raise AssertionError("Expected missing fold_12 checkpoint to fail cleanly")
+
+    # Error handling: missing fold data file rejected cleanly.
+    folds_missing = tmp_path / "folds_missing"
+    shutil.copytree(folds_root, folds_missing)
+    (folds_missing / "fold_06" / "test.csv").unlink()
+    try:
+        evaluate_experiment_folds(
+            checkpoints_dir=ckpts_root,
+            data_root=folds_missing,
+            output_dir=tmp_path / "eval_missing_data",
+        )
+    except FileNotFoundError:
+        pass
+    else:
+        raise AssertionError("Expected missing fold_06 test.csv to fail cleanly")
+
+
+def test_preprocessor_rejects_consistent_but_contract_incompatible_metadata(tmp_path):
+    from directionlab.models import DirectionalThreatModel
+    from directionlab.nfv3_preprocessing import (
+        NA_TOKEN,
+        UNK_TOKEN,
+        FeaturePreprocessor,
+        read_csv_with_raw_categoricals,
+    )
+    from directionlab.predict_nfv3 import load_checkpoint
+    from directionlab.sequences import get_contract_required_features
+
+    rows = _make_nfv3_rows(6, hosts=["h1"] * 6, timestamps=[i * 10 for i in range(6)])
+    for i, r in enumerate(rows):
+        r["PROTOCOL"] = [1, 6, 17, 1, 6, 17][i]
+        r["L7_PROTO"] = ["7.5", "37", "5", "7.37", "37", "5"][i]
+        r["FTP_COMMAND_RET_CODE"] = [0, 220, 0, 0, 230, 0][i]
+        r["DNS_QUERY_TYPE"] = [0, 0, 1, 0, 0, 28][i]
+        r["ICMP_IPV4_TYPE"] = [0, 199, 0, 8, 56, 0][i]
+
+    csv_path = tmp_path / "sample.csv"
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+
+    contract = "3.2.1-nfv3-cat-icmp-masked"
+    cat_cols = ["PROTOCOL", "L7_PROTO", "FTP_COMMAND_RET_CODE", "DNS_QUERY_TYPE", "ICMP_IPV4_TYPE"]
+    raw_df, _, _ = read_csv_with_raw_categoricals(
+        csv_path,
+        required_features=get_contract_required_features(contract),
+        categorical_columns=cat_cols,
+    )
+    valid_prep = FeaturePreprocessor.fit(
+        raw_df,
+        contract,
+        min_counts={"PROTOCOL": 1, "L7_PROTO": 1, "FTP_COMMAND_RET_CODE": 1, "DNS_QUERY_TYPE": 1, "ICMP_IPV4_TYPE": 1},
+    )
+    base_dict = valid_prep.to_dict()
+
+    def _rebuild_names_and_dim(d: dict) -> dict:
+        names = list(d["continuous_features"])
+        for spec in d["categorical_specs"]:
+            names.extend(f"{spec['column']}__{tok}" for tok in spec["tokens"])
+        d["encoded_feature_names"] = names
+        d["encoded_dim"] = len(names)
+        return d
+
+    # 1) Unknown contract version or baseline 2.0.0-nfv3-27f rejected.
+    import copy
+    for bad_ver in ("2.0.0-nfv3-27f", "9.9.9-unknown"):
+        bad = copy.deepcopy(base_dict)
+        bad["feature_contract_version"] = bad_ver
+        try:
+            FeaturePreprocessor.from_dict(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"Expected rejection for contract_version={bad_ver!r}")
+
+    # 2) Internally consistent payload missing ICMP_IPV4_TYPE categorical spec (moved to continuous).
+    moved = copy.deepcopy(base_dict)
+    moved["categorical_specs"] = [s for s in moved["categorical_specs"] if s["column"] != "ICMP_IPV4_TYPE"]
+    moved["continuous_features"].append("ICMP_IPV4_TYPE")
+    moved["scaler_mean"].append(0.0)
+    moved["scaler_scale"].append(1.0)
+    _rebuild_names_and_dim(moved)
+    try:
+        FeaturePreprocessor.from_dict(moved)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Expected rejection when categorical column moved to continuous consistently")
+
+    # 3) Internally consistent payload with swapped categorical column order.
+    swapped = copy.deepcopy(base_dict)
+    swapped["categorical_specs"][0], swapped["categorical_specs"][1] = (
+        swapped["categorical_specs"][1],
+        swapped["categorical_specs"][0],
+    )
+    _rebuild_names_and_dim(swapped)
+    try:
+        FeaturePreprocessor.from_dict(swapped)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Expected rejection when categorical_specs order mismatches contract")
+
+    # 4) Internally consistent payload with tampered raw_feature_columns & ablated_features.
+    tampered_ablated = copy.deepcopy(base_dict)
+    tampered_ablated["ablated_features"] = ["DNS_QUERY_ID"]
+    try:
+        FeaturePreprocessor.from_dict(tampered_ablated)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Expected rejection when ablated_features mismatches contract")
+
+    tampered_raw = copy.deepcopy(base_dict)
+    tampered_raw["raw_feature_columns"] = list(reversed(tampered_raw["raw_feature_columns"]))
+    try:
+        FeaturePreprocessor.from_dict(tampered_raw)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Expected rejection when raw_feature_columns mismatches contract")
+
+    # 5) Internally consistent payload with ICMP masking disabled on 3.2.1-nfv3-cat-icmp-masked,
+    # verified both directly and through load_checkpoint().
+    unmasked_icmp = copy.deepcopy(base_dict)
+    for spec in unmasked_icmp["categorical_specs"]:
+        if spec["column"] == "ICMP_IPV4_TYPE":
+            spec["protocol_mask"] = None
+            spec["formatter"] = "positive_int_zero_na"
+            spec["zero_policy"] = "mapped_to_NA"
+            spec["tokens"] = ["8", NA_TOKEN, UNK_TOKEN]
+    _rebuild_names_and_dim(unmasked_icmp)
+    try:
+        FeaturePreprocessor.from_dict(unmasked_icmp)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Expected rejection when ICMP masking config mismatches 3.2.1 contract")
+
+    ckpt_path = tmp_path / "consistent_incompatible.pt"
+    bad_model = DirectionalThreatModel(input_dim=unmasked_icmp["encoded_dim"], hidden_dim=8, classes=2)
+    torch.save(
+        {
+            "model": bad_model.state_dict(),
+            "config": {
+                "input_dim": unmasked_icmp["encoded_dim"],
+                "hidden_dim": 8,
+                "classes": 2,
+                "dropout": 0.1,
+                "dilations": [1, 2],
+                "history": 4,
+                "feature_contract_version": contract,
+            },
+            "feature_columns": unmasked_icmp["raw_feature_columns"],
+            "scaler_mean": unmasked_icmp["scaler_mean"],
+            "scaler_scale": unmasked_icmp["scaler_scale"],
+            "preprocessing": unmasked_icmp,
+            "results": {"calibrated_threshold": 0.5},
+        },
+        ckpt_path,
+    )
+    try:
+        load_checkpoint(ckpt_path, torch.device("cpu"))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Expected load_checkpoint to reject contract-incompatible preprocessing metadata")
+
+
+def test_calibration_threshold_selection_respects_ties_zero_and_small_sets():
+    from directionlab.nfv3_preprocessing import (
+        compute_binary_evaluation_metrics,
+        select_threshold_for_target_fpr,
+    )
+
+    # 1) All benign scores tied -> threshold must move strictly above ties so FPR <= target_fpr.
+    y_true = np.array([0, 0, 0, 0, 1, 1])
+    y_tied = np.array([0.2, 0.2, 0.2, 0.2, 0.9, 0.95])
+    thr_tied = select_threshold_for_target_fpr(y_true, y_tied, target_fpr=0.25)
+    m_tied = compute_binary_evaluation_metrics(y_true, y_tied, thr_tied)
+    assert m_tied["false_positive_rate"] <= 0.25
+    assert m_tied["false_positive_rate"] == 0.0
+
+    # 2) Partial ties across cutoff boundary -> must skip tied block so achieved FPR <= target_fpr.
+    y_true2 = np.array([0, 0, 0, 0, 0, 1])
+    y_partial = np.array([0.1, 0.2, 0.3, 0.3, 0.8, 0.95])
+    for tfpr in (0.2, 0.4):
+        thr = select_threshold_for_target_fpr(y_true2, y_partial, target_fpr=tfpr)
+        m = compute_binary_evaluation_metrics(y_true2, y_partial, thr)
+        assert m["false_positive_rate"] <= tfpr
+
+    # 3) Small calibration set (N=50 benign, target_fpr=0.01 -> max_fp=0) -> zero FPs allowed.
+    benign_small = np.linspace(0.01, 0.9, 50)
+    y_small_true = np.concatenate([np.zeros(50), np.ones(5)])
+    y_small_prob = np.concatenate([benign_small, np.full(5, 0.99)])
+    thr_small = select_threshold_for_target_fpr(y_small_true, y_small_prob, target_fpr=0.01)
+    m_small = compute_binary_evaluation_metrics(y_small_true, y_small_prob, thr_small)
+    assert m_small["false_positive_rate"] <= 0.01
+    assert m_small["false_positive_rate"] == 0.0
+
+    # 4) target_fpr = 0.0 (including max benign score = 1.0) -> achieved FPR == 0.0 under >=.
+    y_zero_true = np.array([0, 0, 0, 1])
+    y_zero_prob = np.array([0.2, 0.8, 1.0, 1.0])
+    thr_zero = select_threshold_for_target_fpr(y_zero_true, y_zero_prob, target_fpr=0.0)
+    m_zero = compute_binary_evaluation_metrics(y_zero_true, y_zero_prob, thr_zero)
+    assert m_zero["false_positive_rate"] == 0.0
+
+    # 5) target_fpr = 1.0 boundary -> achieved FPR == 1.0 <= 1.0.
+    thr_one = select_threshold_for_target_fpr(y_zero_true, y_zero_prob, target_fpr=1.0)
+    m_one = compute_binary_evaluation_metrics(y_zero_true, y_zero_prob, thr_one)
+    assert m_one["false_positive_rate"] <= 1.0

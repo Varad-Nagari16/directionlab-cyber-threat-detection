@@ -7,10 +7,12 @@ import re
 from pathlib import Path
 
 from directionlab.sequences import (
+    NFV3_EXPERIMENTAL_CONTRACTS,
     NFV3_FEATURE_CONTRACT_VERSION,
     NFV3_MODEL_FEATURES,
     PROHIBITED_TIMESTAMP_FEATURES,
     check_no_duplicate_normalized_headers,
+    get_contract_required_features,
     normalize_column_name,
 )
 
@@ -125,10 +127,17 @@ def detect_dataset(columns: list[str]) -> dict:
         dataset = "Unknown / custom CSV"
         confidence = "no known schema matched"
 
+    compatible_contracts = [
+        version
+        for version in NFV3_EXPERIMENTAL_CONTRACTS
+        if {normalize_column(f) for f in get_contract_required_features(version)}.issubset(normalized)
+    ]
+
     return {
         "detected_dataset": dataset,
         "detection_basis": confidence,
         "feature_contract_version": NFV3_FEATURE_CONTRACT_VERSION,
+        "compatible_contracts": compatible_contracts,
         "column_count": len(columns),
         "nfv3_feature_matches": nfv3_matches,
         "nfv3_required_feature_count": len(required),
@@ -145,3 +154,16 @@ def inspect_csv(csv_path: str | Path) -> dict:
     """Inspect a CSV and return its dataset/schema report."""
     columns = read_csv_columns(csv_path)
     return detect_dataset(columns)
+
+
+def inspect_csv_for_contract(csv_path: str | Path, contract_version: str = NFV3_FEATURE_CONTRACT_VERSION) -> dict:
+    """Inspect CSV compatibility against a specific baseline or experimental NFv3 contract."""
+    columns = read_csv_columns(csv_path)
+    report = detect_dataset(columns)
+    required = get_contract_required_features(contract_version)
+    normalized = {normalize_column(c) for c in columns}
+    missing = sorted(f for f in required if normalize_column(f) not in normalized)
+    report["target_contract_version"] = contract_version
+    report["target_contract_compatible"] = not missing
+    report["target_contract_missing_features"] = missing
+    return report

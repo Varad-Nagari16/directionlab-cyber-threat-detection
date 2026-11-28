@@ -51,6 +51,94 @@ NFV3_MODEL_FEATURES = [
     "SRC_TO_DST_IAT_STDDEV",
 ]
 
+# Experimental 3.x feature contracts (2.0.0-nfv3-27f remains the immutable baseline).
+NFV3_EXPERIMENTAL_CONTRACTS: dict[str, dict[str, object]] = {
+    "2.0.0-nfv3-27f": {
+        "raw_features": list(NFV3_MODEL_FEATURES),
+        "categorical_columns": (),
+        "ablated_features": [],
+        "mask_icmp_by_protocol": False,
+    },
+    "3.0.0-nfv3-cat-v1": {
+        "raw_features": list(NFV3_MODEL_FEATURES),
+        "categorical_columns": (
+            "PROTOCOL",
+            "L7_PROTO",
+            "FTP_COMMAND_RET_CODE",
+            "DNS_QUERY_TYPE",
+        ),
+        "ablated_features": [],
+        "mask_icmp_by_protocol": False,
+    },
+    "3.1.0-nfv3-cat-no-dnsid": {
+        "raw_features": [c for c in NFV3_MODEL_FEATURES if c != "DNS_QUERY_ID"],
+        "categorical_columns": (
+            "PROTOCOL",
+            "L7_PROTO",
+            "FTP_COMMAND_RET_CODE",
+            "DNS_QUERY_TYPE",
+        ),
+        "ablated_features": ["DNS_QUERY_ID"],
+        "mask_icmp_by_protocol": False,
+    },
+    "3.2.0-nfv3-cat-icmp-ipv4-only": {
+        "raw_features": [c for c in NFV3_MODEL_FEATURES if c not in {"DNS_QUERY_ID", "ICMP_TYPE"}],
+        "categorical_columns": (
+            "PROTOCOL",
+            "L7_PROTO",
+            "FTP_COMMAND_RET_CODE",
+            "DNS_QUERY_TYPE",
+        ),
+        "ablated_features": ["DNS_QUERY_ID", "ICMP_TYPE"],
+        "mask_icmp_by_protocol": False,
+    },
+    "3.2.1-nfv3-cat-icmp-masked": {
+        "raw_features": [c for c in NFV3_MODEL_FEATURES if c not in {"DNS_QUERY_ID", "ICMP_TYPE"}],
+        "categorical_columns": (
+            "PROTOCOL",
+            "L7_PROTO",
+            "FTP_COMMAND_RET_CODE",
+            "DNS_QUERY_TYPE",
+            "ICMP_IPV4_TYPE",
+        ),
+        "ablated_features": ["DNS_QUERY_ID", "ICMP_TYPE"],
+        "mask_icmp_by_protocol": True,
+    },
+    "3.2.2-nfv3-cat-no-icmp": {
+        "raw_features": [
+            c for c in NFV3_MODEL_FEATURES if c not in {"DNS_QUERY_ID", "ICMP_TYPE", "ICMP_IPV4_TYPE"}
+        ],
+        "categorical_columns": (
+            "PROTOCOL",
+            "L7_PROTO",
+            "FTP_COMMAND_RET_CODE",
+            "DNS_QUERY_TYPE",
+        ),
+        "ablated_features": ["DNS_QUERY_ID", "ICMP_TYPE", "ICMP_IPV4_TYPE"],
+        "mask_icmp_by_protocol": False,
+    },
+}
+
+
+def get_contract_spec(contract_version: str) -> dict[str, object]:
+    """Return the immutable spec dictionary for a supported NFv3 contract."""
+    if contract_version not in NFV3_EXPERIMENTAL_CONTRACTS:
+        supported = ", ".join(sorted(NFV3_EXPERIMENTAL_CONTRACTS))
+        raise ValueError(
+            f"Unsupported NFv3 feature contract {contract_version!r}; expected one of: {supported}."
+        )
+    return NFV3_EXPERIMENTAL_CONTRACTS[contract_version]
+
+
+def get_contract_required_features(contract_version: str) -> list[str]:
+    """Return raw required CSV features for a baseline or experimental NFv3 contract."""
+    return list(get_contract_spec(contract_version)["raw_features"])  # type: ignore[arg-type]
+
+
+def is_experimental_categorical_contract(contract_version: str) -> bool:
+    """Return True if the contract uses 3.x categorical feature encoding."""
+    return contract_version != NFV3_FEATURE_CONTRACT_VERSION and contract_version in NFV3_EXPERIMENTAL_CONTRACTS
+
 
 def normalize_column_name(name: object) -> str:
     """Normalize a column header consistently for schema matching."""

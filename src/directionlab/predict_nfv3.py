@@ -4,28 +4,29 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from pathlib import Path
+from typing import Sequence
 
 import numpy as np
 import pandas as pd
 import torch
-from sklearn.metrics import (
-    average_precision_score,
-    f1_score,
-    matthews_corrcoef,
-    precision_score,
-    recall_score,
-    roc_auc_score,
-)
 from torch.utils.data import DataLoader
 
 from directionlab.models import DirectionalThreatModel
+from directionlab.nfv3_preprocessing import (
+    FeaturePreprocessor,
+    compute_binary_evaluation_metrics,
+    read_csv_with_raw_categoricals,
+)
 from directionlab.sequences import (
     NFV3_FEATURE_CONTRACT_VERSION,
     NFV3_MODEL_FEATURES,
     HostCausalSequenceDataset,
     assert_no_timestamp_leakage,
     check_no_duplicate_normalized_headers,
+    get_contract_required_features,
+    is_experimental_categorical_contract,
     order_streams_chronologically,
     resolve_canonical_columns,
 )
@@ -34,7 +35,7 @@ from directionlab.sequences import (
 def _compute_optional_ground_truth_metrics(
     raw_frame: pd.DataFrame,
     scores: np.ndarray,
-    predictions: np.ndarray,
+    threshold: float,
 ) -> dict | None:
     """Compute binary evaluation metrics when ground-truth labels exist in raw_frame."""
     norm_to_raw = check_no_duplicate_normalized_headers(raw_frame.columns)
@@ -65,32 +66,27 @@ def _compute_optional_ground_truth_metrics(
     if gt_col is None or y_true is None:
         return None
 
-    y_pred = predictions.astype(np.int64)
-    tp = int(((y_true == 1) & (y_pred == 1)).sum())
-    fp = int(((y_true == 0) & (y_pred == 1)).sum())
-    tn = int(((y_true == 0) & (y_pred == 0)).sum())
-    fn = int(((y_true == 1) & (y_pred == 0)).sum())
-    actual_attack = int((y_true == 1).sum())
-    actual_benign = int((y_true == 0).sum())
-    unique_true = np.unique(y_true)
-
+    metrics = compute_binary_evaluation_metrics(y_true, scores, threshold)
+    auroc = metrics["auroc"]
+    ap = metrics["average_precision"]
     return {
         "ground_truth_column": str(gt_col),
-        "rows_evaluated": int(len(y_true)),
-        "actual_attack": actual_attack,
-        "actual_benign": actual_benign,
-        "tp": tp,
-        "fp": fp,
-        "tn": tn,
-        "fn": fn,
-        "accuracy": float((tp + tn) / len(y_true)),
-        "precision": float(precision_score(y_true, y_pred, zero_division=0)),
-        "recall": float(recall_score(y_true, y_pred, zero_division=0)),
-        "f1": float(f1_score(y_true, y_pred, zero_division=0)),
-        "mcc": float(matthews_corrcoef(y_true, y_pred)),
-        "false_positive_rate": float(fp / actual_benign) if actual_benign > 0 else None,
-        "auroc": float(roc_auc_score(y_true, scores)) if len(unique_true) == 2 else None,
-        "average_precision": float(average_precision_score(y_true, scores)) if len(unique_true) == 2 else None,
+        "rows_evaluated": int(metrics["rows"]),
+        "actual_attack": int(metrics["actual_attack"]),
+        "actual_benign": int(metrics["actual_benign"]),
+        "tp": int(metrics["tp"]),
+        "fp": int(metrics["fp"]),
+        "tn": int(metrics["tn"]),
+        "fn": int(metrics["fn"]),
+        "accuracy": float((int(metrics["tp"]) + int(metrics["tn"])) / len(y_true)),
+        "precision": float(metrics["precision"]),
+        "recall": float(metrics["recall"]),
+        "f1": float(metrics["f1"]),
+        "mcc": float(metrics["mcc"]),
+        "false_positive_rate": metrics["false_positive_rate"],
+        "specificity": metrics["specificity"],
+        "auroc": float(auroc) if isinstance(auroc, (int, float)) and math.isfinite(float(auroc)) else None,
+        "average_precision": float(ap) if isinstance(ap, (int, float)) and math.isfinite(float(ap)) else None,
     }
 
 
@@ -98,7 +94,7 @@ def load_checkpoint(
     path: Path,
     device: torch.device,
 ) -> dict:
-    """Load and validate a saved model checkpoint against the 27-feature contract."""
+    """Load and validate a saved checkpoint against 2.0.0-nfv3-27f or 3.x contract."""
     checkpoint = torch.load(
         path,
         map_location=device,
@@ -126,19 +122,6 @@ def load_checkpoint(
             f"{exc}. Train a new 27-feature checkpoint via `python -m directionlab.train_nfv3`."
         ) from exc
 
-    if len(feature_columns) != len(NFV3_MODEL_FEATURES) or feature_columns != list(NFV3_MODEL_FEATURES):
-        raise ValueError(
-            f"Checkpoint feature contract mismatch: expected {len(NFV3_MODEL_FEATURES)} canonical "
-            f"NFV3_MODEL_FEATURES in exact order, got {len(feature_columns)} features."
-        )
-
-    scaler_mean = np.asarray(checkpoint["scaler_mean"], dtype=np.float64)
-    scaler_scale = np.asarray(checkpoint["scaler_scale"], dtype=np.float64)
-    if scaler_mean.shape != (len(feature_columns),) or not np.all(np.isfinite(scaler_mean)):
-        raise ValueError("Saved scaler_mean dimensions or values do not match checkpoint features.")
-    if scaler_scale.shape != (len(feature_columns),) or not np.all(np.isfinite(scaler_scale)):
-        raise ValueError("Saved scaler_scale dimensions or values do not match checkpoint features.")
-
     config = checkpoint["config"]
     if not isinstance(config, dict):
         raise ValueError("Checkpoint config must be a dictionary.")
@@ -164,20 +147,62 @@ def load_checkpoint(
     history = int(config["history"])
     contract_version = str(config["feature_contract_version"])
 
-    if input_dim != len(feature_columns):
-        raise ValueError(
-            f"Checkpoint config input_dim ({input_dim}) does not match feature count ({len(feature_columns)})."
-        )
     if hidden_dim < 1 or classes < 2 or history < 1:
         raise ValueError("Checkpoint config has invalid hidden_dim, classes, or history.")
     if not (0.0 <= dropout < 1.0):
         raise ValueError(f"Checkpoint dropout must be in [0, 1), got {dropout}.")
     if not dilations or any(d < 1 for d in dilations):
         raise ValueError(f"Checkpoint dilations must be positive integers, got {dilations}.")
-    if contract_version != NFV3_FEATURE_CONTRACT_VERSION:
+
+    scaler_mean = np.asarray(checkpoint["scaler_mean"], dtype=np.float64)
+    scaler_scale = np.asarray(checkpoint["scaler_scale"], dtype=np.float64)
+
+    if contract_version == NFV3_FEATURE_CONTRACT_VERSION:
+        if len(feature_columns) != len(NFV3_MODEL_FEATURES) or feature_columns != list(NFV3_MODEL_FEATURES):
+            raise ValueError(
+                f"Checkpoint feature contract mismatch: expected {len(NFV3_MODEL_FEATURES)} canonical "
+                f"NFV3_MODEL_FEATURES in exact order, got {len(feature_columns)} features."
+            )
+        if input_dim != len(feature_columns):
+            raise ValueError(
+                f"Checkpoint config input_dim ({input_dim}) does not match feature count ({len(feature_columns)})."
+            )
+        if scaler_mean.shape != (len(feature_columns),) or not np.all(np.isfinite(scaler_mean)):
+            raise ValueError("Saved scaler_mean dimensions or values do not match checkpoint features.")
+        if scaler_scale.shape != (len(feature_columns),) or not np.all(np.isfinite(scaler_scale)):
+            raise ValueError("Saved scaler_scale dimensions or values do not match checkpoint features.")
+    elif is_experimental_categorical_contract(contract_version):
+        expected_raw = get_contract_required_features(contract_version)
+        if feature_columns != expected_raw:
+            raise ValueError(
+                f"Checkpoint feature_columns do not match {contract_version!r} contract."
+            )
+        if "preprocessing" not in checkpoint:
+            raise ValueError(
+                f"Checkpoint for {contract_version!r} is missing required preprocessing metadata."
+            )
+        preprocessor = FeaturePreprocessor.from_dict(checkpoint["preprocessing"])
+        if preprocessor.contract_version != contract_version:
+            raise ValueError("Checkpoint preprocessing feature_contract_version mismatch.")
+        if preprocessor.raw_feature_columns != feature_columns:
+            raise ValueError("Checkpoint preprocessing raw_feature_columns mismatch.")
+        if preprocessor.encoded_dim != input_dim:
+            raise ValueError(
+                f"Checkpoint config input_dim ({input_dim}) != preprocessing encoded_dim ({preprocessor.encoded_dim})."
+            )
+        expected_cont = len(preprocessor.continuous_features)
+        if scaler_mean.shape != (expected_cont,) or not np.all(np.isfinite(scaler_mean)):
+            raise ValueError("Saved scaler_mean dimensions do not match continuous feature count.")
+        if scaler_scale.shape != (expected_cont,) or not np.all(np.isfinite(scaler_scale)):
+            raise ValueError("Saved scaler_scale dimensions or values do not match continuous feature count.")
+        if not np.allclose(scaler_mean, preprocessor.scaler_mean, rtol=1e-6, atol=1e-6) or not np.allclose(
+            scaler_scale, preprocessor.scaler_scale, rtol=1e-6, atol=1e-6
+        ):
+            raise ValueError("Checkpoint scaler statistics disagree with preprocessing metadata.")
+    else:
         raise ValueError(
             f"Unsupported feature_contract_version {contract_version!r}; "
-            f"expected {NFV3_FEATURE_CONTRACT_VERSION!r}."
+            f"expected {NFV3_FEATURE_CONTRACT_VERSION!r} or a supported 3.x contract."
         )
 
     state = checkpoint["model"]
@@ -197,7 +222,8 @@ def load_checkpoint(
     if not isinstance(results, dict) or "calibrated_threshold" not in results:
         raise ValueError("Checkpoint does not contain required calibrated_threshold metadata.")
     threshold = float(results["calibrated_threshold"])
-    if not np.isfinite(threshold) or not (0.0 <= threshold <= 1.0):
+    max_allowed_threshold = float(np.nextafter(1.0, math.inf))
+    if not np.isfinite(threshold) or not (0.0 <= threshold <= max_allowed_threshold):
         raise ValueError(f"Checkpoint calibrated_threshold must be in [0, 1], got {threshold}.")
 
     return checkpoint
@@ -208,26 +234,32 @@ def load_input(
     feature_columns: list[str] | None = None,
     *,
     require_host_id: bool = False,
+    categorical_columns: Sequence[str] = (),
 ) -> tuple[pd.DataFrame, pd.DataFrame, np.ndarray, np.ndarray, np.ndarray, np.ndarray | None, dict]:
     """Load CSV, normalize headers to canonical names, and build isolated streams."""
     selected_features = list(NFV3_MODEL_FEATURES) if feature_columns is None else list(feature_columns)
     assert_no_timestamp_leakage(selected_features)
-    raw_frame = pd.read_csv(path, low_memory=False)
+    optional_meta = ("FLOW_START_MILLISECONDS", "FLOW_END_MILLISECONDS", "source_host_id")
+
+    if categorical_columns:
+        raw_frame, canonical_to_raw, ignored_columns = read_csv_with_raw_categoricals(
+            path,
+            required_features=selected_features,
+            categorical_columns=categorical_columns,
+            optional_metadata=optional_meta,
+        )
+    else:
+        raw_frame = pd.read_csv(path, low_memory=False)
+        canonical_to_raw, ignored_columns = resolve_canonical_columns(
+            raw_frame.columns,
+            required_features=selected_features,
+            optional_metadata=optional_meta,
+        )
 
     if raw_frame.empty:
         raise ValueError(f"Input CSV contains no rows: {path}")
 
-    canonical_to_raw, ignored_columns = resolve_canonical_columns(
-        raw_frame.columns,
-        required_features=selected_features,
-        optional_metadata=("FLOW_START_MILLISECONDS", "FLOW_END_MILLISECONDS", "source_host_id"),
-    )
-
-    work_cols = list(selected_features) + [
-        meta
-        for meta in ("FLOW_START_MILLISECONDS", "FLOW_END_MILLISECONDS", "source_host_id")
-        if meta in canonical_to_raw
-    ]
+    work_cols = list(selected_features) + [meta for meta in optional_meta if meta in canonical_to_raw]
     canonical_frame = pd.DataFrame(
         {col: raw_frame[canonical_to_raw[col]] for col in work_cols},
         index=raw_frame.index,
@@ -313,14 +345,17 @@ def load_input(
             "ignored_extra_columns": ignored_columns,
         }
 
-    x = (
-        ordered_frame[selected_features]
-        .apply(pd.to_numeric, errors="coerce")
-        .replace([np.inf, -np.inf], np.nan)
-        .fillna(0.0)
-        .clip(lower=0)
-        .to_numpy(dtype=np.float32)
-    )
+    if categorical_columns:
+        x = np.empty((len(ordered_frame), 0), dtype=np.float32)
+    else:
+        x = (
+            ordered_frame[selected_features]
+            .apply(pd.to_numeric, errors="coerce")
+            .replace([np.inf, -np.inf], np.nan)
+            .fillna(0.0)
+            .clip(lower=0)
+            .to_numpy(dtype=np.float32)
+        )
 
     return raw_frame, ordered_frame, x, stream_ids, orig_positions, timestamps, ordering_meta
 
@@ -398,7 +433,9 @@ def run_prediction(
 
     feature_columns = list(checkpoint["feature_columns"])
     config = checkpoint["config"]
+    contract_version = str(config["feature_contract_version"])
     history_length = int(history) if history is not None else int(config["history"])
+    input_dim = int(config["input_dim"])
     hidden_dim = int(config["hidden_dim"])
     classes = int(config["classes"])
     dropout = float(config["dropout"])
@@ -408,16 +445,27 @@ def run_prediction(
     scaler_scale = np.asarray(checkpoint["scaler_scale"], dtype=np.float32)
     threshold = float(checkpoint["results"]["calibrated_threshold"])
 
-    raw_frame, _, x, stream_ids, orig_positions, timestamps, ordering_meta = load_input(
-        input_path,
-        feature_columns,
-        require_host_id=require_host_id,
-    )
-    input_rows = len(raw_frame)
-    x = transform(x, scaler_mean, scaler_scale)
+    if is_experimental_categorical_contract(contract_version):
+        preprocessor = FeaturePreprocessor.from_dict(checkpoint["preprocessing"])
+        raw_frame, ordered_frame, _, stream_ids, orig_positions, timestamps, ordering_meta = load_input(
+            input_path,
+            feature_columns,
+            require_host_id=require_host_id,
+            categorical_columns=[spec.column for spec in preprocessor.categorical_specs],
+        )
+        input_rows = len(raw_frame)
+        x = preprocessor.transform(ordered_frame)
+    else:
+        raw_frame, _, x, stream_ids, orig_positions, timestamps, ordering_meta = load_input(
+            input_path,
+            feature_columns,
+            require_host_id=require_host_id,
+        )
+        input_rows = len(raw_frame)
+        x = transform(x, scaler_mean, scaler_scale)
 
     model = DirectionalThreatModel(
-        input_dim=len(feature_columns),
+        input_dim=input_dim,
         hidden_dim=hidden_dim,
         classes=classes,
         dropout=dropout,
@@ -454,7 +502,7 @@ def run_prediction(
 
     attack_count = int(predictions.sum())
     benign_count = int(len(predictions) - attack_count)
-    evaluation = _compute_optional_ground_truth_metrics(raw_frame, scores, predictions)
+    evaluation = _compute_optional_ground_truth_metrics(raw_frame, scores, threshold)
 
     return {
         "status": "complete",
@@ -462,7 +510,8 @@ def run_prediction(
         "input": str(input_path),
         "checkpoint": str(checkpoint_path),
         "output": str(output_path),
-        "feature_contract_version": str(config["feature_contract_version"]),
+        "feature_contract_version": contract_version,
+        "encoded_dim": int(input_dim),
         "input_rows": int(input_rows),
         "prediction_rows": int(len(scores)),
         "feature_count": int(len(feature_columns)),
